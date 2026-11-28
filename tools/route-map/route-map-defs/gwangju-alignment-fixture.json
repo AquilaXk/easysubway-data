@@ -5,7 +5,7 @@
     "geometry": "tools/route-map/route-map-defs/easy-subway-gwangju-v3-geometry.json",
     "geometrySha256": "2f1ee5841983b87a712d3f911159c5134d1249243acfa350b04b282c762c904a",
     "pack": "apps/mobile/assets/datapacks/capital.sqlite.gz",
-    "packSha256": "fc694b62083a6d798e9d93e4400a939c02e5bc358e3bf7513582c67ec7a4e21b"
+    "packSha256": "0b6d47781aa30968aa56440c29112a23240d9e9e824ae40f8012d1a0ddd1e93a"
   },
   "stationCount": 20,
   "unmatchedCount": 0,
