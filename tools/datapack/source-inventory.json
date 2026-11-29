@@ -8250,7 +8250,7 @@
       "productionUseAllowed": true,
       "updateFrequency": "P7D",
       "observedDataUpdatedAt": "2026-07-06",
-      "retrievedAt": "2026-11-28",
+      "retrievedAt": "2026-11-29",
       "license": {
         "type": "PUBLIC_DATA_FREE_USE",
         "name": "unrestricted",
@@ -8293,13 +8293,13 @@
         }
       },
       "retainedScheduleAdmissionEvidence": {
-        "snapshotId": "kric-nationwide-timetable-file-8bef77bbd586614447dff7b7a278418bffcb158697517a8270033232d8c509e5",
+        "snapshotId": "kric-nationwide-timetable-file-70dab7dae080895d90764c5c0812a2049e6c8dd54179a79495a9d39c95125073",
         "rawSha256": "218f76dd53c4b9e1f248a8e07ab6879763495958714ee377761944e40cd94bc4",
         "recordsSha256": "a0cb4d3f89bdcb2710d3bf54691a1a2854e82affe18b764f30f4d2454fdc0a7c",
-        "observationIdentitySha256": "8bef77bbd586614447dff7b7a278418bffcb158697517a8270033232d8c509e5",
-        "receiptSha256": "ebcfa2d01049bef7c498bd9f7303a17f3a87eacda01a734ae22be37be05130df",
-        "observedAt": "2026-11-28T02:57:36.078Z",
-        "retainedContractSha256": "45b2adc5a9f779b194042d6245603da8dfe7d1485e3d9e15631cfba37e7abc91",
+        "observationIdentitySha256": "70dab7dae080895d90764c5c0812a2049e6c8dd54179a79495a9d39c95125073",
+        "receiptSha256": "0db868b4f4e55cc2fe6e87f1a1d6fbe1613bcfef99c8611b08e8ffb64e256381",
+        "observedAt": "2026-11-29T03:17:05.767Z",
+        "retainedContractSha256": "ea5c627ed605dc4ec820afe964c7b0afec1e9b7cf7de384ef9044ebeb13e85ad",
         "topologySourceId": "gwangju-transportation-route-topology",
         "topologySnapshotId": "gwangju-transportation-route-topology-7349d14149b0c260cb35a4954fdeeaf49f8200b63911a9654b514ea28bcaefb8",
         "topologyContentSha256": "da091f53c84771b0e0924d054e118557e58cea95e960be5614c29fe33846643a"
