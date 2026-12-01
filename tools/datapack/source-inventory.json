@@ -8949,7 +8949,7 @@
       "productionUseAllowed": true,
       "updateFrequency": "P1D",
       "observedDataUpdatedAt": "2026-09-07",
-      "retrievedAt": "2026-11-30",
+      "retrievedAt": "2026-12-01",
       "license": {
         "type": "PUBLIC_DATA_FREE_USE",
         "name": "공공데이터 이용허락범위 제한없음",
@@ -8992,15 +8992,15 @@
         "issue": 457,
         "materializer": "tools/datapack/materialize-korail-route-topology.mjs",
         "verificationTest": "tools/datapack/materialize-korail-route-topology.test.mjs",
-        "snapshotId": "korail-metropolitan-timetable-file-fd7e83ef201667222be99c9d93d4fcc691fdb574c0cf6bc2736d00bd531c38f3",
-        "snapshotPath": "tools/datapack/sources/korail-metropolitan-timetable-file-fd7e83ef201667222be99c9d93d4fcc691fdb574c0cf6bc2736d00bd531c38f3.json",
-        "capturedAt": "2026-11-30T00:35:21.939Z",
-        "freshUntil": "2026-12-07T00:35:21.939Z",
+        "snapshotId": "korail-metropolitan-timetable-file-a4e027e1a276915d123b8d469ad0cf2e1f74d3591a89150b015cb848eb97fbf9",
+        "snapshotPath": "tools/datapack/sources/korail-metropolitan-timetable-file-a4e027e1a276915d123b8d469ad0cf2e1f74d3591a89150b015cb848eb97fbf9.json",
+        "capturedAt": "2026-12-01T02:48:34.073Z",
+        "freshUntil": "2026-12-08T02:48:34.073Z",
         "stationCount": 8,
         "edgeCount": 14,
         "excludedTransferCount": 0,
         "rawSha256": "c28dcdcc504edf22db4267434ba3c8743ec275c997d976ccd3b6063df903187e",
-        "contentSha256": "fd7e83ef201667222be99c9d93d4fcc691fdb574c0cf6bc2736d00bd531c38f3"
+        "contentSha256": "a4e027e1a276915d123b8d469ad0cf2e1f74d3591a89150b015cb848eb97fbf9"
       },
       "admissionEvidence": {
         "licenseEvidenceHash": "5ba64bc87bdc3fa867ffd53894ef2637260ca233a30bdef71e855b2401526d04"
