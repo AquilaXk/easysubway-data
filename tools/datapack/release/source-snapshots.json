@@ -799741,5 +799741,49 @@
       "rowDelta": 0,
       "coverageDelta": 0
     }
+  },
+  {
+    "schemaVersion": 1,
+    "artifactKind": "official-source-snapshot",
+    "sourceId": "daejeon-station-distance-fare",
+    "snapshotId": "daejeon-station-distance-fare-7e314fcb5cc1e719f26b97c00ee00d135128ae536757ee0b1e32ceddfef2c449",
+    "previousSnapshotId": "daejeon-station-distance-fare-f9634087b1a7200b8750aae0a41d8d9a6ee55c4d4b004490843c868ed46e8436",
+    "capturedAt": "2026-12-01T02:49:02.475Z",
+    "retrievedAt": "2026-12-01T02:49:02.475Z",
+    "sourceUpdatedAt": null,
+    "provider": "대전교통공사",
+    "rowCount": 42,
+    "coverageCount": 22,
+    "rawSha256": "7d064dd28ff74cc43c91030307b55edb801caa2eff28ef09c69d2461c262d1d1",
+    "contentSha256": "111ef488fc9d1f960445844b907e7f7b6f804e4adff0867f2f8c1e43433c747f",
+    "rawObjectUri": "oci://axvym6vk8g7i/easysubway-datapacks/source-raw/daejeon-station-distance-fare/20261201/7e314fcb5cc1e719f26b97c00ee00d135128ae536757ee0b1e32ceddfef2c449.json",
+    "rawObjectSha256": "7e314fcb5cc1e719f26b97c00ee00d135128ae536757ee0b1e32ceddfef2c449",
+    "rawReceiptSha256": "766fab35be01104d41b09a486e330634d9043eef989f72fc2e5ba36beec23ade",
+    "byteSize": 30122,
+    "freshUntil": "2026-12-08T02:49:02.475Z",
+    "freshnessExpiresAt": "2026-12-08T02:49:02.475Z",
+    "rawRetentionExpiresAt": "2027-03-01T02:49:02.475Z",
+    "governancePolicyVersion": "2026-08-29",
+    "governancePolicySha256": "94cfb01168d45b16d0661d30203f0206cfe9688d70da2b5d790567d49951ced4",
+    "schemaFingerprint": "e4def6342dde770cfc8b791e1107276cf75e52496bdcda279398711602a71e07",
+    "redactedRequestFingerprint": "817e7a909294a517d1656de27d11aac3ded438ccdc2f4a9a72b5f82dab753b01",
+    "snapshotStatus": "LOCKED",
+    "schemaStatus": "PASS",
+    "licenseStatus": "PASS",
+    "fetchStatus": "SUCCESS",
+    "redistributionAllowed": true,
+    "credentialRedacted": true,
+    "admissionEvidence": {
+      "licenseEvidenceHash": "8790a427f3f87892951d529c118cffa50b3ecc517f829b4fc46b382647bb034d"
+    },
+    "diffSummary": {
+      "status": "NO_CHANGE",
+      "rawHashChanged": false,
+      "schemaHashChanged": false,
+      "requestHashChanged": false,
+      "sourceUpdatedAtChanged": false,
+      "rowDelta": 0,
+      "coverageDelta": 0
+    }
   }
 ]
