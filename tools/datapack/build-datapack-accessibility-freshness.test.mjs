@@ -82,6 +82,7 @@ test("registered Incheon accessibility freshness uses the generic candidate proj
       snapshotId,
       rawObjectUri: "oci://example/incheon.json",
       rawObjectSha256: rawSha256,
+      contentSha256: evidenceHash,
       normalizedSchemaFingerprint: schemaFingerprint,
       claimBindingsSha256,
       adminReviewRecordHash,
@@ -105,6 +106,101 @@ test("registered Incheon accessibility freshness uses the generic candidate proj
   }], new Date("2026-07-28T00:00:00.000Z"), {
     admittedAccessibilityEvidence: new Map([[sourceId, admission]]),
   }), "2026-08-28T00:00:00.000Z");
+});
+
+test("registered Incheon accessibility freshness accepts renewed snapshot hashes and fails closed on mismatch", () => {
+  const sourceId = "incheon-transit-accessibility";
+  const snapshotId = "incheon-transit-accessibility-20261201T000000000Z";
+  const initialSampleEvidenceHash = "9".repeat(64);
+  const renewedEvidenceHash = "1".repeat(64);
+  const schemaFingerprint = "b".repeat(64);
+  const claimBindingsSha256 = "c".repeat(64);
+  const adminReviewRecordHash = "d".repeat(64);
+  const rawSha256 = "e".repeat(64);
+  const now = new Date("2026-12-01T01:00:00.000Z");
+  const projection = {
+    sourceId,
+    snapshotId,
+    rawObjectUri: "oci://example/incheon-renewed.json",
+    rawSha256,
+    schemaFingerprint,
+    adminReviewRecordHash,
+    licenseStatus: "PASS",
+    redistributionAllowed: true,
+    credentialRedacted: true,
+    snapshotStatus: "LOCKED",
+    freshnessExpiresAt: "2027-03-01T00:00:00.000Z",
+  };
+  const makeSource = (contentSha256) => ({
+    id: sourceId,
+    requiredForProductionPack: true,
+    productionUseAllowed: true,
+    license: { redistributionAllowed: true },
+    admissionEvidence: { sampleEvidenceHash: initialSampleEvidenceHash, adminReviewRecordHash },
+    registrationEvidence: {
+      sourceId,
+      snapshotId,
+      rawObjectUri: "oci://example/incheon-renewed.json",
+      rawObjectSha256: rawSha256,
+      contentSha256,
+      normalizedSchemaFingerprint: schemaFingerprint,
+      claimBindingsSha256,
+      adminReviewRecordHash,
+    },
+  });
+
+  const renewedSource = makeSource(renewedEvidenceHash);
+  const renewedAdmission = { source: renewedSource, snapshotId, evidenceHash: renewedEvidenceHash };
+  assert.equal(productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: renewedEvidenceHash }],
+    stationFacilityEvidence: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: renewedEvidenceHash }],
+  }], { sources: [renewedSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, renewedAdmission]]),
+  }), "2027-03-01T00:00:00.000Z");
+
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: initialSampleEvidenceHash }],
+  }], { sources: [renewedSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, renewedAdmission]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: "2".repeat(64) }],
+  }], { sources: [renewedSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, renewedAdmission]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
+  const mismatchedRegistrationSource = makeSource("3".repeat(64));
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: renewedEvidenceHash }],
+  }], { sources: [mismatchedRegistrationSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, {
+      source: mismatchedRegistrationSource,
+      snapshotId,
+      evidenceHash: renewedEvidenceHash,
+    }]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: renewedEvidenceHash }],
+  }], { sources: [renewedSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, {
+      source: renewedSource,
+      snapshotId,
+      evidenceHash: "4".repeat(64),
+    }]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
+  const missingHashSource = makeSource(undefined);
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: undefined }],
+  }], { sources: [missingHashSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, {
+      source: missingHashSource,
+      snapshotId,
+      evidenceHash: undefined,
+    }]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
 });
 
 test("registered KRIC escalator accessibility freshness validates per-query evidenceHashes Set", () => {

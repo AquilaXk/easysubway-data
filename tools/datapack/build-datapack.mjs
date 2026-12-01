@@ -2336,7 +2336,9 @@ export function productionAccessibilityFreshUntil(
         || registration.adminReviewRecordHash !== admission.source.admissionEvidence?.adminReviewRecordHash
         || !/^[a-f0-9]{64}$/u.test(registration.normalizedSchemaFingerprint ?? "")
         || !/^[a-f0-9]{64}$/u.test(registration.claimBindingsSha256 ?? "")
-        || admission.source.admissionEvidence?.sampleEvidenceHash !== row.evidenceHash
+        || !/^[a-f0-9]{64}$/u.test(row.evidenceHash ?? "")
+        || admission.evidenceHash !== row.evidenceHash
+        || registration.contentSha256 !== row.evidenceHash
         || projection?.sourceId !== row.sourceId
         || projection.snapshotId !== admission.snapshotId
         || projection.rawObjectUri !== registration.rawObjectUri

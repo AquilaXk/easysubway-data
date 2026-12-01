@@ -6,6 +6,10 @@ import path from "node:path";
 import test from "node:test";
 
 import { evaluateLedgerChange } from "../ci/source-ledger-gate.mjs";
+import {
+  productionAccessibilityFreshUntil,
+  validateRegisteredIncheonAccessibilityFixture,
+} from "./build-datapack.mjs";
 import { runIncheonAccessibilityCollector } from "./collect-incheon-accessibility.mjs";
 import { admittedIncheonAccessibilityEvidence } from "./materialize-incheon-accessibility.mjs";
 import { publishIncheonAccessibilityRawArtifact } from "./publish-incheon-accessibility-raw.mjs";
@@ -212,15 +216,36 @@ test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit�
   });
   assert.deepEqual(gate.violations, [], `source-ledger-gate violations: ${JSON.stringify(gate.violations)}`);
 
+  const nextInventory = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/source-inventory.json"), "utf8"));
   const snapshotBytes = await readFile(path.join(repoRoot, `tools/datapack/sources/${reg.snapshotId}.json`));
+  const admissionNow = new Date("2026-12-01T16:39:00.000Z");
   const admission = admittedIncheonAccessibilityEvidence({
-    sourceInventory: JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/source-inventory.json"), "utf8")),
+    sourceInventory: nextInventory,
     snapshot: JSON.parse(snapshotBytes.toString("utf8")),
     snapshotBytes,
     topologySnapshot: JSON.parse(await readFile(path.join(repoRoot, topologyRel), "utf8")),
     topologyMode: "exact-current",
-    now: new Date("2026-12-01T16:39:00.000Z"),
+    now: admissionNow,
   });
   assert.equal(admission.snapshotId, reg.snapshotId);
   assert.equal(admission.facilityCount, 213);
+  assert.notEqual(admission.evidenceHash, admission.source.admissionEvidence.sampleEvidenceHash);
+
+  const renewedLedgerEntry = nextLedger.find(({ snapshotId }) => snapshotId === reg.snapshotId);
+  const renewedFixture = {
+    facilities: structuredClone(admission.fixtureRows.facilities),
+    stationFacilityEvidence: structuredClone(admission.fixtureRows.evidence),
+  };
+  assert.doesNotThrow(() => validateRegisteredIncheonAccessibilityFixture(
+    [renewedFixture],
+    { admission, projection: renewedLedgerEntry },
+    admissionNow,
+  ));
+  assert.equal(productionAccessibilityFreshUntil(
+    [renewedFixture],
+    nextInventory,
+    [renewedLedgerEntry],
+    admissionNow,
+    { admittedAccessibilityEvidence: new Map([[admission.source.id, admission]]) },
+  ), renewedLedgerEntry.freshnessExpiresAt);
 });
