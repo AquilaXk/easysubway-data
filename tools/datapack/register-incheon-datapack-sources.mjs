@@ -394,7 +394,7 @@ export function buildIncheonSnapshotLedgerRow({
   });
   const schemaFingerprint = sha256(canonicalJson({
     artifactKind: snapshot.artifactKind,
-    keys: Object.keys(snapshot).sort(),
+    keys: Object.keys(snapshot).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
   }));
   const redactedRequestFingerprint = sha256(canonicalJson({
     detailUrl: snapshot.detailUrl,

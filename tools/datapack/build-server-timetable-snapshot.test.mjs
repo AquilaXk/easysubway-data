@@ -724,7 +724,12 @@ test("CLI --check는 current station-catalog input과 생성 snapshot/evidence�
   ];
   const env = { ...process.env, EASYSUBWAY_TIMETABLE_SNAPSHOT_BUILD_NOW: buildNow.toISOString() };
   await execFileAsync(process.execPath, args, { cwd: root, env });
-  await execFileAsync(process.execPath, [...args, "--check"], { cwd: root, env });
+  const checkResult = await execFileAsync(process.execPath, [...args, "--check"], { cwd: root, env });
+  assert.equal(checkResult.stderr, "");
+  const evidence = JSON.parse(await readFile(path.join(directory, "evidence.json"), "utf8"));
+  const runtimeEvidence = JSON.parse(await readFile(path.join(directory, "runtime-evidence.json"), "utf8"));
+  assert.deepEqual(runtimeEvidence, evidence);
+  assert.match(evidence.snapshotSha256, /^[a-f0-9]{64}$/u);
 });
 
 // 현재 station-catalog admission과 topology evidence가 동일 identity를 전달하는 양성 fixture다.

@@ -63,7 +63,7 @@ export function decodeXmlEntities(value, {
   }
   if (stripControlChars) {
     if (!/[&\u0000-\u001f\u007f-\u009f]/.test(text)) return text;
-  } else if (!/[&\u0000]/.test(text)) {
+  } else if (!text.includes("&") && !text.includes("\0")) {
     return text;
   }
 

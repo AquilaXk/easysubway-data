@@ -89,8 +89,8 @@ test("(d) candidate-build-spec.json의 sourceInventorySha256이 sha256(JSON.stri
 });
 
 test("(e) 후보 입력 매니페스트가 고정한 입력은 모두 지금 작업 트리 바이트와 같다", async () => {
-  await assertCandidateInputsCurrent({
+  await assert.doesNotReject(assertCandidateInputsCurrent({
     manifest: await committedCandidateInputManifest(root),
     readLocal: async (relative) => readFileSync(resolve(root, relative)),
-  });
+  }));
 });

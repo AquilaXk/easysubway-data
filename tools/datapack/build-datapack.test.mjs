@@ -836,9 +836,12 @@ test("데이터팩 검증기는 공개 채널 user_version 상한을 넘는 pack
 });
 
 test("데이터팩 검증기는 공개 채널 user_version 19 상한을 만족하는 pack을 승인한다", async () => {
-  await withBuildWorkspace(async ({ build, validate }) => {
+  await withBuildWorkspace(async ({ build, validate, withDb }) => {
     await build({ fixture: CATALOG_FIXTURE_PATH });
-    await validate({ extraArgs: ["--max-public-catalog-user-version", "19"] });
+    await assert.doesNotReject(validate({ extraArgs: ["--max-public-catalog-user-version", "19"] }));
+    await withDb((database) => {
+      assert.equal(database.prepare("PRAGMA user_version").get().user_version, 19);
+    });
   });
 });
 
@@ -1031,8 +1034,19 @@ test("데이터팩 검증기는 calendar date 추가 운행만 있는 trip도 ac
       calendar.saturday = false;
       calendar.sunday = false;
     },
-    async ({ buildAndValidate }) => {
-      await buildAndValidate();
+    async ({ buildAndValidate, withDb }) => {
+      await assert.doesNotReject(buildAndValidate());
+      await withDb((database) => {
+        const calendar = database.prepare(
+          "SELECT monday, tuesday, wednesday, thursday, friday, saturday, sunday FROM service_calendars LIMIT 1",
+        ).get();
+        assert.deepEqual(
+          { ...calendar },
+          { monday: 0, tuesday: 0, wednesday: 0, thursday: 0, friday: 0, saturday: 0, sunday: 0 },
+        );
+        const addedDates = database.prepare("SELECT COUNT(*) AS count FROM service_calendar_dates WHERE exception_type = 1").get().count;
+        assert.ok(addedDates > 0);
+      });
     },
   );
 });
@@ -1971,9 +1985,25 @@ test("데이터팩 생성기는 누락된 network edge_type을 허용된 WALKWAY
 
 test("데이터팩 검증기는 app처럼 transfer route를 양방향으로 평가한다", async () => {
   await withMutatedCatalogFixture(
-    () => {},
-    async ({ buildAndValidate }) => {
-      await buildAndValidate();
+    (fixture) => {
+      const transferEdge = fixture.packs[0].networkEdges.find(
+        ({ id }) => id === "edge-sadang-line4-line2-transfer",
+      );
+      const { fromNodeId, toNodeId } = transferEdge;
+      transferEdge.fromNodeId = toNodeId;
+      transferEdge.toNodeId = fromNodeId;
+    },
+    async ({ buildAndValidate, withDb }) => {
+      await assert.doesNotReject(buildAndValidate());
+      await withDb((database) => {
+        const edge = database.prepare(
+          "SELECT from_node_id, to_node_id FROM network_edges WHERE id = 'edge-sadang-line4-line2-transfer'",
+        ).get();
+        assert.deepEqual(
+          { ...edge },
+          { from_node_id: "station-sadang:seoul-2", to_node_id: "station-sadang:seoul-4" },
+        );
+      });
     },
   );
 });
@@ -2161,8 +2191,14 @@ test("데이터팩 검증기는 access edge와 canonical station-line endpoint�
         },
       );
     },
-    async ({ buildAndValidate }) => {
-      await buildAndValidate();
+    async ({ buildAndValidate, withDb }) => {
+      await assert.doesNotReject(buildAndValidate());
+      await withDb((database) => {
+        const accessEdges = database.prepare(
+          "SELECT id, edge_type FROM network_edges WHERE id IN ('entry-sangnoksu-line4-local', 'ride-sangnoksu-sadang-line4-local', 'exit-sadang-line4-local') ORDER BY id",
+        ).all();
+        assert.equal(accessEdges.length, 3);
+      });
     },
   );
 });
@@ -2302,8 +2338,12 @@ test("데이터팩 생성기는 Unicode 정규화 형태가 다른 operator scop
       fixture.coverageLineOperatorScopes = scopes;
       pack.coverageLineOperatorScopes = [scopes[1], scopes[0], scopes[2]];
     },
-    async ({ build }) => {
-      await build();
+    async ({ build, withDb }) => {
+      await assert.doesNotReject(build());
+      await withDb((database) => {
+        const operators = database.prepare("SELECT id FROM operators WHERE id IN ('é', 'e\u0301') ORDER BY id").all();
+        assert.equal(operators.length, 2);
+      });
     },
   );
 });

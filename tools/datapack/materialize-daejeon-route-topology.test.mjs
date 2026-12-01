@@ -473,7 +473,7 @@ test("부산과 대전 topology를 하나의 nationwide production pack으로 �
     env: { ...process.env, EASYSUBWAY_DATAPACK_SIGNING_PRIVATE_KEY_PEM: privateKey },
   });
   await materializeRegionalProductionCandidate({ outputDir: packOutput, privateKey });
-  await execFileAsync(process.execPath, [
+  const validation = await execFileAsync(process.execPath, [
     "tools/datapack/validate-datapack.mjs",
     "--manifest", path.join(packOutput, "current.json"),
     "--root", packOutput,
@@ -482,6 +482,9 @@ test("부산과 대전 topology를 하나의 nationwide production pack으로 �
     cwd: root,
     env: { ...process.env, EASYSUBWAY_DATAPACK_SIGNING_PUBLIC_KEY_PEM: publicKey },
   });
+  assert.equal(validation.stderr, "");
+  const manifest = JSON.parse(await readFile(path.join(packOutput, "current.json"), "utf8"));
+  assert.equal(manifest.packs.length, 1);
 });
 
 test("접근성 coverage는 같은 운영기관의 scope 밖 지역 station-line을 분모에서 제외한다", async (context) => {
@@ -530,7 +533,7 @@ test("접근성 coverage는 같은 운영기관의 scope 밖 지역 station-line
     env: { ...process.env, EASYSUBWAY_DATAPACK_SIGNING_PRIVATE_KEY_PEM: privateKey },
   });
   await materializeRegionalProductionCandidate({ outputDir: packOutput, privateKey });
-  await execFileAsync(process.execPath, [
+  const validation = await execFileAsync(process.execPath, [
     "tools/datapack/validate-datapack.mjs",
     "--manifest", path.join(packOutput, "current.json"),
     "--root", packOutput,
@@ -539,6 +542,13 @@ test("접근성 coverage는 같은 운영기관의 scope 밖 지역 station-line
     cwd: root,
     env: { ...process.env, EASYSUBWAY_DATAPACK_SIGNING_PUBLIC_KEY_PEM: publicKey },
   });
+  assert.equal(validation.stderr, "");
+  const manifest = JSON.parse(await readFile(path.join(packOutput, "current.json"), "utf8"));
+  assert.equal(manifest.packs.length, 1);
+  assert.equal(
+    fixture.packs[0].stations.some(({ id, region }) => id === "station-busan-out-of-scope" && region === "부산권"),
+    true,
+  );
 });
 
 test("명시된 접근성 coverage scope의 역-노선이 RIDE 그래프에서 사라지면 거부한다(#873: ENTRY coverage 대신 RIDE 존재성)", async (context) => {
