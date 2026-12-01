@@ -161,6 +161,7 @@ test("every scheduled source refresh workflow reports its own failure summary wi
     "current-capital-topology-refresh.yml",
     "current-capital-topology-registration.yml",
     "data-workflow-scheduler-watchdog.yml",
+    "incheon-current-accessibility-refresh.yml",
     "itx-current-promotion.yml",
     "kric-current-facility-refresh.yml",
     "nationwide-candidate-refresh.yml",

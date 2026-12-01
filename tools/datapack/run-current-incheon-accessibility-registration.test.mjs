@@ -34,6 +34,7 @@ async function fixture(t) {
   const inventoryPath = path.join(repositoryRoot, INVENTORY_PATH);
   const source = inventory.sources.find(({ id }) => id === "incheon-transit-accessibility");
   source.requiredForProductionPack = false;
+  source.admissionEvidence.rawSha256 = "4121975f94af98ab3f8630eeb8c3fbeb375219af9edadae99c45a450f1d03cab";
   delete source.registrationEvidence;
   await writeFile(inventoryPath, `${JSON.stringify(inventory, null, 2)}\n`);
   const exactMain = async () => {}; const lease = async () => async () => {}; const prepared = await prepareCurrentIncheonAccessibilityRegistration({ repositoryRoot, operationRoot, expectedMainSha: SHA, assertExactMain: exactMain, acquireLease: lease, now: new Date("2026-08-28T04:34:00.000Z") });

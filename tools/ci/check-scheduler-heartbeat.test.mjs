@@ -10,8 +10,8 @@ import { checkSchedulerHeartbeat, main, parseMaxAge, validateHeartbeatPolicy } f
 // 이 점검은 정책에 적힌 workflow마다 그 App의 가장 최근 dispatch run이 maxAge 안에 있는지 본다. 없거나 늦으면 실패해 실패 이슈(#926)로 드러난다.
 const root = path.resolve(import.meta.dirname, "../..");
 const PLATFORM_SCHEDULER_CONTRACT_REL_PATH = "contracts/release/platform-data-workflow-scheduler-contract.json";
-const PLATFORM_SCHEDULER_CONTRACT_SOURCE_COMMIT = "9e4e3b11d6d5a05bd8371013d4eecd524660198d";
-const PLATFORM_SCHEDULER_CONTRACT_SHA256 = "667e7903ddf341be6def48e3ff631fb18779d2912d57eee8cbcf35c773bef70a";
+const PLATFORM_SCHEDULER_CONTRACT_SOURCE_COMMIT = "864c638f13a16ed779773cd8902becd61b359c9a";
+const PLATFORM_SCHEDULER_CONTRACT_SHA256 = "c7f584c20da3f37d815c0e983ca172418dc1b08ede06af12a72354f8bc69f129";
 const repository = "AquilaXk/easysubway-data";
 const APP = "easysubway-release-chain[bot]";
 const now = new Date("2026-10-07T12:00:00.000Z");

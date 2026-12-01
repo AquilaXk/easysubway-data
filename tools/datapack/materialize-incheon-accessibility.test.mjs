@@ -18,6 +18,7 @@ import {
   materializedIncheonAccessibilityPackContentHash,
   validateProductionIncheonAccessibilityFixture,
 } from "./materialize-incheon-accessibility.mjs";
+import { collectIncheonAccessibility } from "./collect-incheon-accessibility.mjs";
 import { materializeIncheonStationInfo } from "./materialize-incheon-station-info.mjs";
 import { COVERAGE_REVIEW_NOW } from "./test-fixtures/coverage-review-clock.mjs";
 
@@ -598,6 +599,88 @@ test("materialized SQLite와 provenance가 인천 accessibility_facilities 3건�
     [LINE2, LINE1, LINE7].sort(),
   );
   assert.equal(report.summary.launchRequired.completionReady, false);
+});
+
+test("후속 갱신 스냅샷(657·1)은 최초 admissionEvidence를 유지한 채 최신 registrationEvidence로 materialize된다", async () => {
+  const values = await inputs({ materializeIncheon: true });
+  const [elevatorBytes, escalatorBytes, wheelchairBytes, freshnessPolicy] = await Promise.all([
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv")),
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv")),
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv")),
+    readJson("release/product-gates/datapack-freshness-sla.json"),
+  ]);
+  const currentTopology = {
+    ...values.topologySnapshot,
+    snapshotId: values.inventory.sources.find(({ id }) => id === "incheon-transit-station-info")
+      .topologyAdmissionEvidence.snapshotId,
+  };
+  const refreshedAt = new Date("2026-12-01T00:00:00.000Z");
+  const successorSnapshot = collectIncheonAccessibility({
+    elevatorBytes,
+    escalatorBytes,
+    wheelchairBytes,
+    topologySnapshot: currentTopology,
+    freshnessPolicy,
+    now: refreshedAt,
+  });
+  const successorBytes = Buffer.from(`${JSON.stringify(successorSnapshot, null, 2)}\n`);
+  const nextInventory = structuredClone(values.inventory);
+  const incheonSource = nextInventory.sources.find(({ id }) => id === SOURCE_ID);
+  const originalAdmissionSnapshotId = incheonSource.admissionEvidence.snapshotId;
+  const fakeRawSha = createHash("sha256").update("successor-raw").digest("hex");
+  incheonSource.registrationEvidence = {
+    ...incheonSource.registrationEvidence,
+    snapshotId: successorSnapshot.snapshotId,
+    capturedAt: successorSnapshot.capturedAt,
+    snapshotFileSha256: createHash("sha256").update(successorBytes).digest("hex"),
+    snapshotRawSha256: successorSnapshot.rawSha256,
+    rawObjectUri: `oci://axvym6vk8g7i/easysubway-datapacks/source-raw/${SOURCE_ID}/20261201/${fakeRawSha}.json`,
+    rawObjectSha256: fakeRawSha,
+    contentSha256: successorSnapshot.contentSha256,
+    normalizedSchemaFingerprint: successorSnapshot.schemaFingerprint,
+    claimBindingsSha256: successorSnapshot.claimBindingsSha256,
+    capturedTopology: {
+      sourceId: "incheon-transit-station-info",
+      snapshotId: currentTopology.snapshotId,
+      contentSha256: currentTopology.contentSha256,
+      claimTopologySha256: createHash("sha256").update(JSON.stringify(
+        [...currentTopology.scope]
+          .map(({ stationId, lineId, stationCode }) => ({ stationId, lineId, stationCode }))
+          .sort((left, right) => `${left.lineId}:${left.stationCode}:${left.stationId}`
+            .localeCompare(`${right.lineId}:${right.stationCode}:${right.stationId}`)),
+      )).digest("hex"),
+    },
+    registeredAt: "2026-12-01T00:05:00.000Z",
+  };
+  assert.notEqual(successorSnapshot.snapshotId, originalAdmissionSnapshotId);
+
+  const fixture = materializeIncheonAccessibility({
+    baseFixture: values.incheonFixture,
+    accessibilitySnapshot: successorSnapshot,
+    accessibilitySnapshotBytes: successorBytes,
+    topologySnapshot: currentTopology,
+    inventory: nextInventory,
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T00:10:00.000Z"),
+  });
+  const facilities = fixture.packs[0].facilities.filter(({ sourceId }) => sourceId === SOURCE_ID);
+  assert.equal(facilities.length, 213);
+  assert.equal(
+    facilities.filter(({ type, installationStatus }) =>
+      type === "WHEELCHAIR_LIFT" && installationStatus === "INSTALLED").length,
+    1,
+  );
+  // 최초 admissionEvidence 해시 변조는 후속 갱신에서도 fail closed한다.
+  const tamperedAdmission = structuredClone(nextInventory);
+  tamperedAdmission.sources.find(({ id }) => id === SOURCE_ID).admissionEvidence.sourceSnapshotSetHash = "0".repeat(64);
+  assert.throws(() => admittedIncheonAccessibilityEvidence({
+    sourceInventory: tamperedAdmission,
+    snapshot: successorSnapshot,
+    snapshotBytes: successorBytes,
+    topologySnapshot: currentTopology,
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T00:10:00.000Z"),
+  }), /inventory evidence/);
 });
 
 async function readJson(relativePath) {

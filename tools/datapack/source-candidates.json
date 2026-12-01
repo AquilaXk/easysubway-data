@@ -2724,20 +2724,14 @@
           "운행구간",
           "설치위치",
           "운전구간",
-          "정격하중",
-          "비고"
+          "정격하중"
         ],
         "runner": {
           "command": "node tools/datapack/collect-incheon-accessibility.mjs",
           "arguments": [
-            "--elevator-input",
-            "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv",
-            "--escalator-input",
-            "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv",
-            "--wheelchair-input",
-            "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv",
+            "--download",
             "--topology-snapshot",
-            "tools/datapack/sources/incheon-transit-station-info-20260828.json",
+            "<current-incheon-topology-snapshot.json>",
             "--observation-output",
             "<absolute-operation-owned-observation-directory>"
           ],

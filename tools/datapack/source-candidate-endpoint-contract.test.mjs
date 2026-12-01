@@ -131,15 +131,14 @@ test("Incheon accessibility catalog keeps the current deterministic collector bo
   assert.deepEqual(runner, {
     command: "node tools/datapack/collect-incheon-accessibility.mjs",
     arguments: [
-      "--elevator-input", "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv",
-      "--escalator-input", "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv",
-      "--wheelchair-input", "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv",
-      "--topology-snapshot", "tools/datapack/sources/incheon-transit-station-info-20260828.json",
+      "--download",
+      "--topology-snapshot", "<current-incheon-topology-snapshot.json>",
       "--observation-output", "<absolute-operation-owned-observation-directory>",
     ],
     requiredEnv: [],
   });
-  assert.doesNotMatch(JSON.stringify(runner), /s3:|\/tmp\/|captured-at|2026-07/u);
+  assert.equal(candidate?.operation?.responseFields?.includes("비고"), false);
+  assert.doesNotMatch(JSON.stringify(runner), /s3:|\/tmp\/|captured-at|2026-07|fixtures/u);
 });
 
 test("Incheon timetable catalog runs the credential-free official data.go.kr download mode", () => {

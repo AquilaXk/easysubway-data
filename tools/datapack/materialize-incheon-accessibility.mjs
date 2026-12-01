@@ -20,8 +20,13 @@ const MEMBERSHIP_LINE_IDS = Object.freeze([LINE7]);
 const EXPECTED_STATION_COUNT = 71;
 const EXPECTED_FACILITY_COUNT = EXPECTED_STATION_COUNT * 3;
 const EXPECTED_ELEVATOR_ROWS = 265;
-const EXPECTED_ESCALATOR_ROWS = 653;
-const EXPECTED_WHEELCHAIR_ROWS = 3;
+const EXPECTED_ESCALATOR_ROWS = 657;
+const EXPECTED_WHEELCHAIR_ROWS = 1;
+// 2026-06-30 원천 갱신(657·1)과 기존 승인 스냅샷(2026-08-28, 653·3)만 닫힌 프로파일로 허용한다.
+const ADMITTED_FACILITY_COUNT_PROFILES = Object.freeze([
+  Object.freeze({ elevator: EXPECTED_ELEVATOR_ROWS, escalator: EXPECTED_ESCALATOR_ROWS, wheelchair: EXPECTED_WHEELCHAIR_ROWS }),
+  Object.freeze({ elevator: EXPECTED_ELEVATOR_ROWS, escalator: 653, wheelchair: 3 }),
+]);
 const EXPECTED_TOPOLOGY_LINEAGE_COUNT = TOPOLOGY_LINE_IDS.length;
 const EXPECTED_MEMBERSHIP_LINEAGE_COUNT = MEMBERSHIP_LINE_IDS.length;
 const DATASET_IDS = Object.freeze(["15083478", "15010199", "15146049"]);
@@ -442,15 +447,23 @@ export function materializedIncheonAccessibilityPackContentHash(pack, version) {
   return sha256(JSON.stringify({ version, content }));
 }
 
+function matchesAdmittedFacilityCounts(elevator, escalator, wheelchair) {
+  return ADMITTED_FACILITY_COUNT_PROFILES.some(
+    (profile) => profile.elevator === elevator && profile.escalator === escalator && profile.wheelchair === wheelchair,
+  );
+}
+
 function validateSnapshot(snapshot) {
   if (snapshot?.schemaVersion !== 1 || snapshot.artifactKind !== "incheon-accessibility-snapshot"
     || snapshot.sourceId !== SOURCE_ID || snapshot.official !== true || snapshot.fixture !== false
     || snapshot.credentialRequired !== false || snapshot.credentialRedacted !== true
     || snapshot.stationCount !== EXPECTED_STATION_COUNT || snapshot.rowCount !== EXPECTED_STATION_COUNT
     || snapshot.rows?.length !== EXPECTED_STATION_COUNT
-    || snapshot.elevatorRowCount !== EXPECTED_ELEVATOR_ROWS
-    || snapshot.escalatorRowCount !== EXPECTED_ESCALATOR_ROWS
-    || snapshot.wheelchairRowCount !== EXPECTED_WHEELCHAIR_ROWS
+    || !matchesAdmittedFacilityCounts(
+      snapshot.elevatorRowCount,
+      snapshot.escalatorRowCount,
+      snapshot.wheelchairRowCount,
+    )
     || snapshot.rowsSha256 !== sha256(JSON.stringify(snapshot.rows))
     || !/^[a-f0-9]{64}$/.test(snapshot.rawSha256 ?? "")
     || !/^[a-f0-9]{64}$/.test(snapshot.scopeSha256 ?? "")
@@ -478,12 +491,21 @@ function validateSnapshot(snapshot) {
     codes.add(row.stationCode);
   }
   if (codes.size !== EXPECTED_STATION_COUNT
-    || snapshot.rows.reduce((sum, row) => sum + row.elevator, 0) !== EXPECTED_ELEVATOR_ROWS
-    || snapshot.rows.reduce((sum, row) => sum + row.escalator, 0) !== EXPECTED_ESCALATOR_ROWS
-    || snapshot.rows.reduce((sum, row) => sum + row.wheelchair_lift, 0) !== EXPECTED_WHEELCHAIR_ROWS) {
+    || snapshot.rows.reduce((sum, row) => sum + row.elevator, 0) !== snapshot.elevatorRowCount
+    || snapshot.rows.reduce((sum, row) => sum + row.escalator, 0) !== snapshot.escalatorRowCount
+    || snapshot.rows.reduce((sum, row) => sum + row.wheelchair_lift, 0) !== snapshot.wheelchairRowCount) {
     throw new Error("invalid Incheon accessibility snapshot scope");
   }
   return snapshot.rows;
+}
+
+function snapshotIdTimestampMillis(snapshotId) {
+  const match = new RegExp(`^${SOURCE_ID}-(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})(\\d{3})Z$`, "u")
+    .exec(snapshotId ?? "");
+  if (!match) return Number.NaN;
+  const iso = `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}.${match[7]}Z`;
+  const millis = Date.parse(iso);
+  return Number.isFinite(millis) && new Date(millis).toISOString() === iso ? millis : Number.NaN;
 }
 
 function requiredSource(inventory, snapshot, snapshotBytes, topologySnapshot, topologyMode, now) {
@@ -492,6 +514,24 @@ function requiredSource(inventory, snapshot, snapshotBytes, topologySnapshot, to
   const registration = source?.registrationEvidence;
   const topologySnapshotId = inventory?.sources?.find(({ id }) => id === TOPOLOGY_SOURCE_ID)
     ?.topologyAdmissionEvidence?.snapshotId;
+  const admissionSnapshotMillis = snapshotIdTimestampMillis(admission?.snapshotId);
+  const currentSnapshotMillis = snapshotIdTimestampMillis(snapshot?.snapshotId);
+  const isInitialAdmissionSnapshot = admission?.snapshotId === snapshot.snapshotId;
+  const admissionMatchesHistory = Number.isFinite(admissionSnapshotMillis)
+    && Number.isFinite(currentSnapshotMillis)
+    && (isInitialAdmissionSnapshot
+      ? (admission.rawSha256 === snapshot.rawSha256 && admission.sampleEvidenceHash === snapshot.rowsSha256)
+      : currentSnapshotMillis > admissionSnapshotMillis)
+    && isSha256(admission?.rawSha256)
+    && isSha256(admission?.sampleEvidenceHash)
+    && isSha256(admission?.schemaFingerprint)
+    && admission.sourceSnapshotSetHash === sha256(JSON.stringify([{
+      sourceId: admission.sourceId,
+      snapshotId: admission.snapshotId,
+      rawSha256: admission.rawSha256,
+      contentSha256: admission.sampleEvidenceHash,
+      schemaFingerprint: admission.schemaFingerprint,
+    }]));
   if (source?.requiredForProductionPack !== true || source.productionUseAllowed !== true
     || source.license?.redistributionAllowed !== true
     || source.license?.type !== "PUBLIC_DATA_FREE_USE"
@@ -501,19 +541,9 @@ function requiredSource(inventory, snapshot, snapshotBytes, topologySnapshot, to
     || admission.issue !== 622 || admission.candidateId !== SOURCE_ID || admission.sourceId !== SOURCE_ID
     || admission.decision !== "APPROVED" || admission.approvedBy !== "AquilaXk"
     || !Number.isFinite(Date.parse(admission.approvedAt))
-    || admission.snapshotId !== snapshot.snapshotId
-    || admission.rawSha256 !== snapshot.rawSha256
-    || admission.sampleEvidenceHash !== snapshot.rowsSha256
+    || !admissionMatchesHistory
     || !isSha256(admission.licenseEvidenceHash)
-    || !isSha256(admission.schemaFingerprint)
     || !isSha256(admission.sourceSnapshotSetHash)
-    || admission.sourceSnapshotSetHash !== sha256(JSON.stringify([{
-      sourceId: admission.sourceId,
-      snapshotId: admission.snapshotId,
-      rawSha256: admission.rawSha256,
-      contentSha256: snapshot.contentSha256,
-      schemaFingerprint: admission.schemaFingerprint,
-    }]))
     || !isSha256(admission.adminReviewRecordHash)
     || admission.quotaEvidence?.productionUseAllowed !== true
     || admission.quotaEvidence?.portal !== "data.go.kr"

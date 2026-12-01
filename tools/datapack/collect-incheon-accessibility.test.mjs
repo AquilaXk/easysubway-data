@@ -55,11 +55,11 @@ test("인천 accessibility collector는 엘리베이터·에스컬레이터·휠
   assert.equal(snapshot.stationCount, 71);
   assert.equal(snapshot.rowCount, 71);
   assert.equal(snapshot.elevatorRowCount, 265);
-  assert.equal(snapshot.escalatorRowCount, 653);
-  assert.equal(snapshot.wheelchairRowCount, 3);
+  assert.equal(snapshot.escalatorRowCount, 657);
+  assert.equal(snapshot.wheelchairRowCount, 1);
   assert.equal(snapshot.elevatorCsvRowCount, 269);
-  assert.equal(snapshot.escalatorCsvRowCount, 653);
-  assert.equal(snapshot.wheelchairCsvRowCount, 3);
+  assert.equal(snapshot.escalatorCsvRowCount, 657);
+  assert.equal(snapshot.wheelchairCsvRowCount, 1);
   assert.deepEqual(snapshot.skippedNonStationFacilityRows, [
     "9번환기구(1072)",
     "6번환기구(1082)",
@@ -162,8 +162,8 @@ test("인천 accessibility collector는 엘리베이터·에스컬레이터·휠
       && Number.isInteger(row.wheelchair_lift) && row.wheelchair_lift >= 0
   )), true);
   assert.equal(snapshot.rows.reduce((sum, row) => sum + row.elevator, 0), 265);
-  assert.equal(snapshot.rows.reduce((sum, row) => sum + row.escalator, 0), 653);
-  assert.equal(snapshot.rows.reduce((sum, row) => sum + row.wheelchair_lift, 0), 3);
+  assert.equal(snapshot.rows.reduce((sum, row) => sum + row.escalator, 0), 657);
+  assert.equal(snapshot.rows.reduce((sum, row) => sum + row.wheelchair_lift, 0), 1);
   assert.equal(snapshot.rows.filter((row) => row.lineId === LINE1).length, 33);
   assert.equal(snapshot.rows.filter((row) => row.lineId === LINE2).length, 27);
   assert.equal(snapshot.rows.filter((row) => row.lineId === LINE7).length, 11);
@@ -181,7 +181,7 @@ test("인천 accessibility collector는 엘리베이터·에스컬레이터·휠
   );
   assert.equal(
     snapshot.rows.filter((row) => row.lineId === LINE1).reduce((sum, row) => sum + row.escalator, 0),
-    283,
+    287,
   );
   assert.equal(
     snapshot.rows.filter((row) => row.lineId === LINE2).reduce((sum, row) => sum + row.escalator, 0),
@@ -206,11 +206,11 @@ test("인천 accessibility collector는 엘리베이터·에스컬레이터·휠
   assert.equal(byCode["3111"].escalator, 0);
   assert.equal(byCode["3132"].stationName, "동막");
   assert.ok(byCode["3132"].elevator >= 1);
-  assert.equal(byCode["3132"].escalator, 0);
+  assert.equal(byCode["3132"].escalator, 2);
   assert.equal(byCode["3132"].wheelchair_lift, 1);
   assert.equal(byCode["3120"].stationName, "부평");
-  assert.equal(byCode["3120"].wheelchair_lift, 2);
-  assert.equal(snapshot.rows.filter((row) => row.wheelchair_lift > 0).length, 2);
+  assert.equal(byCode["3120"].wheelchair_lift, 0);
+  assert.equal(snapshot.rows.filter((row) => row.wheelchair_lift > 0).length, 1);
   assert.equal(byCode["3753"].stationName, "까치울");
   assert.ok(byCode["3753"].elevator >= 1);
   assert.ok(byCode["3753"].escalator >= 1);
@@ -333,7 +333,7 @@ test("인천 accessibility observation output은 정확한 3 CSV raw identity를
   const manifest = JSON.parse(await readFile(path.join(output, "observation.json"), "utf8"));
   const snapshot = validateIncheonAccessibilitySnapshotIdentity(JSON.parse(await readFile(path.join(output, manifest.snapshotFile), "utf8")));
   const raw = validateIncheonAccessibilityRawCollection(JSON.parse(await readFile(path.join(output, manifest.rawArtifactFile), "utf8")), snapshot);
-  assert.equal(snapshot.rawSha256, "3f29b437f2c6f4145dea67535839684223f8458d610b241580ed0a6a499ba67c");
+  assert.equal(snapshot.rawSha256, "4121975f94af98ab3f8630eeb8c3fbeb375219af9edadae99c45a450f1d03cab");
   assert.deepEqual(raw.payloads.map(({ datasetId, fileName }) => [datasetId, fileName]), [
     ["15083478", "data-go-15083478.csv"], ["15010199", "data-go-15010199.csv"], ["15146049", "data-go-15146049.csv"],
   ]);
@@ -386,4 +386,71 @@ test("인천 accessibility observation output은 동시 collector에서 정확�
     JSON.parse(await readFile(path.join(output, manifest.rawArtifactFile), "utf8")),
     snapshot,
   );
+});
+
+test("인천 accessibility collector --download 모드는 data.go.kr 3종 CSV를 받아 observation을 생성하고 혼합 인자를 거부한다", async (t) => {
+  const [elevatorBytes, escalatorBytes, wheelchairBytes] = await Promise.all([
+    readFile(ELEVATOR_CSV),
+    readFile(ESCALATOR_CSV),
+    readFile(WHEELCHAIR_CSV),
+  ]);
+  const payloadsByDataset = new Map([
+    ["15083478", { fileId: "FILE_15083478", bytes: elevatorBytes }],
+    ["15010199", { fileId: "FILE_15010199", bytes: escalatorBytes }],
+    ["15146049", { fileId: "FILE_15146049", bytes: wheelchairBytes }],
+  ]);
+  const fetchImpl = async (url) => {
+    const parsed = new URL(url);
+    const detailMatch = /^\/data\/(\d+)\/fileData\.do$/u.exec(parsed.pathname);
+    if (detailMatch) {
+      const id = detailMatch[1];
+      return new Response(
+        `<html><button onclick="fileDetailObj.fn_fileDataDown('${id}', 'uddi:11111111-1111-1111-1111-111111111111', '', '1', '0')"></button></html>`,
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+    }
+    if (parsed.pathname === "/tcs/dss/selectFileDataDownload.do") {
+      const id = parsed.searchParams.get("publicDataPk");
+      const entry = payloadsByDataset.get(id);
+      return new Response(JSON.stringify({
+        status: true,
+        dpk: "uddi:11111111-1111-1111-1111-111111111111",
+        atchFileId: entry.fileId,
+        fileDetailSn: "1",
+        dataNm: `data-go-${id}.csv`,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.pathname === "/cmm/cmm/fileDownload.do") {
+      const fileId = parsed.searchParams.get("atchFileId");
+      const entry = [...payloadsByDataset.values()].find((item) => item.fileId === fileId);
+      return new Response(entry.bytes, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const outputRoot = await mkdtemp(path.join(os.tmpdir(), "incheon-accessibility-download-"));
+  const output = path.join(outputRoot, "observation");
+  t.after(() => rm(outputRoot, { recursive: true, force: true }));
+  const topologyPath = path.join(root, "tools/datapack/sources/incheon-transit-station-info-20260828.json");
+  const snapshot = await runIncheonAccessibilityCollector([
+    "--download",
+    "--topology-snapshot", topologyPath,
+    "--observation-output", output,
+    "--captured-at", "2026-12-01T00:00:00.000Z",
+  ], { fetchImpl });
+  assert.equal(snapshot.escalatorRowCount, 657);
+  assert.equal(snapshot.wheelchairRowCount, 1);
+  assert.equal(snapshot.rawSha256, "4121975f94af98ab3f8630eeb8c3fbeb375219af9edadae99c45a450f1d03cab");
+  const manifest = JSON.parse(await readFile(path.join(output, "observation.json"), "utf8"));
+  assert.equal(manifest.snapshotId, "incheon-transit-accessibility-20261201T000000000Z");
+
+  await assert.rejects(runIncheonAccessibilityCollector([
+    "--download",
+    "--elevator-input", ELEVATOR_CSV,
+    "--topology-snapshot", topologyPath,
+    "--observation-output", path.join(outputRoot, "mixed"),
+  ], { fetchImpl }), /usage: collect-incheon-accessibility/);
 });

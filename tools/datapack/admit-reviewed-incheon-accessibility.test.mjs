@@ -8,7 +8,6 @@ import path from "node:path";
 import test from "node:test";
 
 import { produceAdmission } from "./admit-reviewed-incheon-accessibility.mjs";
-import { collectIncheonAccessibility } from "./collect-incheon-accessibility.mjs";
 import { sortJson } from "./lib/ledger-admission-cli.mjs";
 import { validateSourceGovernancePolicy } from "./source-governance-policy.mjs";
 
@@ -49,10 +48,8 @@ function sealedProductionSource(source, snapshot, topologySnapshot) {
 }
 
 async function input() {
-  let [elevatorBytes, escalatorBytes, wheelchairBytes, topology, freshnessPolicy, inventoryBytes, candidates, policy, candidateBuildSpecBytes, releaseRequestBytes, hashEvidenceBytes] = await Promise.all([
-    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv")),
-    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv")),
-    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv")),
+  let [snapshot, topology, freshnessPolicy, inventoryBytes, candidates, policy, candidateBuildSpecBytes, releaseRequestBytes, hashEvidenceBytes] = await Promise.all([
+    readFile(path.join(root, "tools/datapack/sources/incheon-transit-accessibility-20260828T043356000Z.json"), "utf8").then(JSON.parse),
     readFile(path.join(root, "tools/datapack/sources/incheon-transit-station-info-20260828.json"), "utf8").then(JSON.parse),
     readFile(path.join(root, "release/product-gates/datapack-freshness-sla.json"), "utf8").then(JSON.parse),
     readFile(path.join(root, "tools/datapack/source-inventory.json")),
@@ -67,7 +64,6 @@ async function input() {
   const releaseRequest = JSON.parse(releaseRequestBytes);
   const hashEvidence = JSON.parse(hashEvidenceBytes);
   const topologySnapshot = { ...topology, snapshotId: "incheon-transit-station-info-20260828" };
-  const snapshot = collectIncheonAccessibility({ elevatorBytes, escalatorBytes, wheelchairBytes, topologySnapshot, freshnessPolicy, now: new Date("2026-08-28T04:33:56.000Z") });
   const source = inventory.sources.find(({ id }) => id === "incheon-transit-accessibility");
   if (!source) throw new Error("test requires current Incheon inventory source");
   const candidate = candidates.candidates.find(({ id }) => id === source.id);

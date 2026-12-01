@@ -15,6 +15,7 @@ import {
   validateIncheonStationInfoSnapshot,
 } from "./collect-incheon-station-info.mjs";
 import { deriveFreshnessExpiresAt } from "./freshness-policy.mjs";
+import { downloadDataGoFile } from "./lib/data-go-file-download.mjs";
 import { sha256 } from "../lib/hash.mjs";
 
 const ELEVATOR_DATASET_ID = "15083478";
@@ -49,11 +50,11 @@ const EXPECTED_LINE_STATION_COUNTS = Object.freeze({
   [LINE7]: 11,
 });
 const EXPECTED_ELEVATOR_CSV_ROWS = 269;
-const EXPECTED_ESCALATOR_CSV_ROWS = 653;
-const EXPECTED_WHEELCHAIR_CSV_ROWS = 3;
+const EXPECTED_ESCALATOR_CSV_ROWS = 657;
+const EXPECTED_WHEELCHAIR_CSV_ROWS = 1;
 const EXPECTED_ELEVATOR_JOINED = 265;
-const EXPECTED_ESCALATOR_JOINED = 653;
-const EXPECTED_WHEELCHAIR_JOINED = 3;
+const EXPECTED_ESCALATOR_JOINED = 657;
+const EXPECTED_WHEELCHAIR_JOINED = 1;
 const EXPECTED_SKIPPED_LINE7_ELEVATOR = 0;
 const EXPECTED_SKIPPED_LINE7_ESCALATOR = 0;
 const EXPECTED_SKIPPED_NON_STATION_ELEVATOR = 4;
@@ -61,7 +62,7 @@ const ELEVATOR_ESCALATOR_HEADERS = Object.freeze([
   "호선", "역명", "장비종류", "호기", "승강기번호", "운행구간", "설치위치",
 ]);
 const WHEELCHAIR_HEADERS = Object.freeze([
-  "호선", "역명", "호기", "운전구간", "정격하중", "비고",
+  "호선", "역명", "호기", "운전구간", "정격하중",
 ]);
 const NON_STATION_FACILITY_NAMES = Object.freeze(new Set([
   "6번환기구(1082)",
@@ -586,37 +587,83 @@ function validDate(value, label) {
   return date;
 }
 
+const USAGE = "usage: collect-incheon-accessibility.mjs (--download | --elevator-input <csv> --escalator-input <csv> --wheelchair-input <csv>) --topology-snapshot <json> (--output <absolute.json> | --observation-output <absolute-dir>) [--captured-at <iso>]";
+
+export async function downloadIncheonAccessibilityCsvs({ fetchImpl = fetch, retry = {} } = {}) {
+  const [elevator, escalator, wheelchair] = await Promise.all([
+    downloadDataGoFile(fetchImpl, ELEVATOR_DATASET_ID, retry),
+    downloadDataGoFile(fetchImpl, ESCALATOR_DATASET_ID, retry),
+    downloadDataGoFile(fetchImpl, WHEELCHAIR_DATASET_ID, retry),
+  ]);
+  return {
+    elevatorBytes: elevator.bytes,
+    escalatorBytes: escalator.bytes,
+    wheelchairBytes: wheelchair.bytes,
+  };
+}
+
 function parseArgs(argv) {
-  const args = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--")) {
-      throw new Error("usage: collect-incheon-accessibility.mjs --elevator-input <csv> --escalator-input <csv> --wheelchair-input <csv> --topology-snapshot <json> (--output <absolute.json> | --observation-output <absolute-dir>) [--captured-at <iso>]");
+  const args = { download: false };
+  const allowedValueFlags = new Set([
+    "elevator-input",
+    "escalator-input",
+    "wheelchair-input",
+    "topology-snapshot",
+    "output",
+    "observation-output",
+    "captured-at",
+  ]);
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--download") {
+      if (args.download) throw new Error(USAGE);
+      args.download = true;
+      continue;
     }
-    args[argv[index].slice(2)] = argv[index + 1];
+    if (!token?.startsWith("--")) {
+      throw new Error(USAGE);
+    }
+    const name = token.slice(2);
+    if (!allowedValueFlags.has(name) || args[name] !== undefined || index + 1 >= argv.length) {
+      throw new Error(USAGE);
+    }
+    args[name] = argv[index + 1];
+    index += 1;
   }
   const hasSnapshotOutput = typeof args.output === "string" && path.isAbsolute(args.output);
   const hasObservationOutput = typeof args["observation-output"] === "string" && path.isAbsolute(args["observation-output"]);
-  if (!args["elevator-input"] || !args["escalator-input"] || !args["wheelchair-input"]
-    || !args["topology-snapshot"] || (hasSnapshotOutput === hasObservationOutput)) {
-    throw new Error("usage: collect-incheon-accessibility.mjs --elevator-input <csv> --escalator-input <csv> --wheelchair-input <csv> --topology-snapshot <json> (--output <absolute.json> | --observation-output <absolute-dir>) [--captured-at <iso>]");
+  const hasAnyFileInput = Boolean(args["elevator-input"] || args["escalator-input"] || args["wheelchair-input"]);
+  const hasAllFileInputs = Boolean(args["elevator-input"] && args["escalator-input"] && args["wheelchair-input"]);
+  const validSourceMode = args.download ? !hasAnyFileInput : hasAllFileInputs;
+  if (!validSourceMode || !args["topology-snapshot"] || (hasSnapshotOutput === hasObservationOutput)) {
+    throw new Error(USAGE);
   }
   return args;
 }
 
-export async function runIncheonAccessibilityCollector(argv) {
+export async function runIncheonAccessibilityCollector(argv, { fetchImpl = fetch, retry = {} } = {}) {
   const args = parseArgs(argv);
   const topologyPath = args["topology-snapshot"];
   const topologySnapshotId = path.basename(topologyPath, ".json");
   if (!/^incheon-transit-station-info-\d{8}$/u.test(topologySnapshotId)) {
     throw new Error("Incheon topology snapshot path is invalid");
   }
-  const [elevatorBytes, escalatorBytes, wheelchairBytes, topologySnapshot, freshnessPolicy] = await Promise.all([
-    readFile(args["elevator-input"]),
-    readFile(args["escalator-input"]),
-    readFile(args["wheelchair-input"]),
+  const [csvInputs, topologySnapshot, freshnessPolicy] = await Promise.all([
+    args.download
+      ? downloadIncheonAccessibilityCsvs({ fetchImpl, retry })
+      : Promise.all([
+        readFile(args["elevator-input"]),
+        readFile(args["escalator-input"]),
+        readFile(args["wheelchair-input"]),
+      ]).then(([elevatorBytes, escalatorBytes, wheelchairBytes]) => ({
+        elevatorBytes,
+        escalatorBytes,
+        wheelchairBytes,
+      })),
     readFile(topologyPath, "utf8").then(JSON.parse),
     readFile(path.resolve(import.meta.dirname, "../../release/product-gates/datapack-freshness-sla.json"), "utf8").then(JSON.parse),
   ]);
+  const { elevatorBytes, escalatorBytes, wheelchairBytes } = csvInputs;
   const boundTopologySnapshot = canonicalTopologySnapshot(topologySnapshot);
   const snapshot = collectIncheonAccessibility({
     elevatorBytes,
