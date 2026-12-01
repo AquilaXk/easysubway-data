@@ -248,4 +248,27 @@ test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit�
     admissionNow,
     { admittedAccessibilityEvidence: new Map([[admission.source.id, admission]]) },
   ), renewedLedgerEntry.freshnessExpiresAt);
+
+  const tamperedEvidenceFixture = structuredClone(renewedFixture);
+  tamperedEvidenceFixture.stationFacilityEvidence[0].evidenceHash = "0".repeat(64);
+  assert.throws(() => validateRegisteredIncheonAccessibilityFixture(
+    [tamperedEvidenceFixture],
+    { admission, projection: renewedLedgerEntry },
+    admissionNow,
+  ), /registered Incheon accessibility row does not match admission/);
+  assert.throws(() => productionAccessibilityFreshUntil(
+    [tamperedEvidenceFixture],
+    nextInventory,
+    [renewedLedgerEntry],
+    admissionNow,
+    { admittedAccessibilityEvidence: new Map([[admission.source.id, admission]]) },
+  ), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
+  const divergedAdmission = structuredClone(admission);
+  divergedAdmission.source.registrationEvidence.contentSha256 = "f".repeat(64);
+  assert.throws(() => validateRegisteredIncheonAccessibilityFixture(
+    [renewedFixture],
+    { admission: divergedAdmission, projection: renewedLedgerEntry },
+    admissionNow,
+  ), /registered Incheon accessibility projection is invalid or stale/);
 });

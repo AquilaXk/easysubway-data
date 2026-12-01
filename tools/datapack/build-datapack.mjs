@@ -1395,7 +1395,7 @@ export async function admittedRegisteredIncheonAccessibilityEvidence(buildSpec, 
   if (sourceSnapshotIds.filter((snapshotId) => snapshotId === projection.snapshotId).length !== 1) {
     throw new Error("buildSpec requires the registered Incheon accessibility snapshot exactly once");
   }
-  await validateRegisteredIncheonAccessibilityLedgerProjection(buildSpec, projection, repositoryRoot);
+  const ledgerRow = await validateRegisteredIncheonAccessibilityLedgerProjection(buildSpec, projection, repositoryRoot);
   const source = sourceInventory?.sources?.find(({ id }) => id === incheonAccessibilitySourceId);
   const registration = source?.registrationEvidence;
   const admission = await admittedTrackedIncheonAccessibilityEvidence({
@@ -1419,6 +1419,8 @@ export async function admittedRegisteredIncheonAccessibilityEvidence(buildSpec, 
   const snapshot = JSON.parse(snapshotBytes);
   const admittedRegistration = admission.source.registrationEvidence;
   if (projection.snapshotId !== admission.snapshotId
+    || ledgerRow.contentSha256 !== admittedRegistration.contentSha256
+    || ledgerRow.contentSha256 !== admission.evidenceHash
     || projection.rawObjectUri !== admittedRegistration.rawObjectUri
     || projection.rawSha256 !== admittedRegistration.rawObjectSha256
     || projection.schemaFingerprint !== admittedRegistration.normalizedSchemaFingerprint
@@ -1480,6 +1482,8 @@ export function validateRegisteredIncheonAccessibilityFixture(
     || admission.source.requiredForProductionPack !== true
     || admission.source.productionUseAllowed !== true
     || admission.source.license?.redistributionAllowed !== true
+    || !/^[a-f0-9]{64}$/u.test(admission.evidenceHash ?? "")
+    || admission.source.registrationEvidence?.contentSha256 !== admission.evidenceHash
     || projection?.snapshotId !== admission.snapshotId
     || projection.rawObjectUri !== admission.source.registrationEvidence?.rawObjectUri
     || projection.rawSha256 !== admission.source.registrationEvidence?.rawObjectSha256

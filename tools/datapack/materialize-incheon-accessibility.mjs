@@ -465,6 +465,7 @@ function validateSnapshot(snapshot) {
       snapshot.wheelchairRowCount,
     )
     || snapshot.rowsSha256 !== sha256(JSON.stringify(snapshot.rows))
+    || snapshot.contentSha256 !== snapshot.rowsSha256
     || !/^[a-f0-9]{64}$/.test(snapshot.rawSha256 ?? "")
     || !/^[a-f0-9]{64}$/.test(snapshot.scopeSha256 ?? "")
     || snapshot.scopeSha256 !== sha256(JSON.stringify(snapshot.scope))

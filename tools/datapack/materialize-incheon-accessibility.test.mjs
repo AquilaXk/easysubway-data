@@ -760,6 +760,23 @@ test("후속 갱신 스냅샷은 UTC와 KST 날짜가 갈리는 시각(15:00~23:
     topologyMode: "exact-current",
     now: new Date("2026-12-01T16:39:00.000Z"),
   }), /snapshotId must match capturedAt UTC timestamp/);
+
+  // snapshot.contentSha256과 rowsSha256이 갈라지면 registrationEvidence.contentSha256이 맞춰져 있어도 거부한다.
+  const divergedSnapshot = structuredClone(rolloverSnapshot);
+  divergedSnapshot.contentSha256 = "f".repeat(64);
+  const divergedBytes = Buffer.from(`${JSON.stringify(divergedSnapshot, null, 2)}\n`);
+  const divergedInventory = structuredClone(nextInventory);
+  const divergedReg = divergedInventory.sources.find(({ id }) => id === SOURCE_ID).registrationEvidence;
+  divergedReg.snapshotFileSha256 = createHash("sha256").update(divergedBytes).digest("hex");
+  divergedReg.contentSha256 = divergedSnapshot.contentSha256;
+  assert.throws(() => admittedIncheonAccessibilityEvidence({
+    sourceInventory: divergedInventory,
+    snapshot: divergedSnapshot,
+    snapshotBytes: divergedBytes,
+    topologySnapshot: currentTopology,
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T16:39:00.000Z"),
+  }), /invalid Incheon accessibility snapshot/);
 });
 
 async function readJson(relativePath) {

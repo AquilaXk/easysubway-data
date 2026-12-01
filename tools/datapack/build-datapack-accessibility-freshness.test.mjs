@@ -191,6 +191,13 @@ test("registered Incheon accessibility freshness accepts renewed snapshot hashes
     }]]),
   }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
 
+  assert.throws(() => productionAccessibilityFreshUntil([{
+    facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: renewedEvidenceHash }],
+    stationFacilityEvidence: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: "5".repeat(64) }],
+  }], { sources: [renewedSource] }, [projection], now, {
+    admittedAccessibilityEvidence: new Map([[sourceId, renewedAdmission]]),
+  }), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
+
   const missingHashSource = makeSource(undefined);
   assert.throws(() => productionAccessibilityFreshUntil([{
     facilities: [{ sourceId, sourceSnapshotId: snapshotId, evidenceHash: undefined }],
