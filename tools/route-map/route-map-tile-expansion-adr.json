@@ -4,7 +4,7 @@
   "status": "accepted",
   "issue": 1644,
   "decision": "v1은 region 단위 single structured pack(현행 capital.sqlite.gz의 route_map_positions 연장)으로 닫는다. 서버 vector tile은 v1 범위 밖 후속 확장으로 분리한다. 확장이 필요해지면 표준 Web Mercator XYZ가 아니라 도식(schematic) 좌표계 기준 custom tile grid를 도입하고, layer/feature id는 #1636 스키마와 1:1로 MVT 호환 명명을 유지한다.",
-  "context": "노선도 좌표는 지리 좌표가 아니라 도식(schematic) 좌표계다. 지역당 수백 역·수십 노선 규모라 타일 분할 없이 클라이언트 벡터 렌더링으로 충분하다(카카오지하철·네이버지도 지하철도 지역 단위 도식 노선도를 통째로 클라이언트 렌더링). 표준 Web Mercator XYZ 타일링은 도식 좌표에 부적합하다.",
+  "context": "노선도 좌표는 지리 좌표가 아니라 도식(schematic) 좌표계다. 지역당 수백 역·수십 노선 규모라 타일 분할 없이 클라이언트 벡터 렌더링으로 충분하다(참조 앱의 지하철 노선도도 지역 단위 도식 노선도를 통째로 클라이언트 렌더링). 표준 Web Mercator XYZ 타일링은 도식 좌표에 부적합하다.",
   "tileCoordinateSpace": {
     "decision": "no-tiling-for-v1",
     "rationale": "구조화 데이터량이 작다: 5개 지역 route_map_positions는 압축 capital.sqlite.gz 한 팩(수백 KB)에 모두 들어간다. viewport당 부분 로드의 이득보다 타일 grid·조립 복잡도가 크다.",

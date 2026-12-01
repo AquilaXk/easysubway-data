@@ -5,7 +5,7 @@
   "branch": "route-map/octi-base",
   "p13Commit": "13211333",
   "loomCommit": "9d0a87a096abd8fd49d233dbc7df312c0438ad11",
-  "verdict": "C3 fallback (카카오 준지리형 + 국소수렴, 브리프 §8). octi 생성 경로는 사다리 C1→C2 소진 후 Phase 1 게이트 미달.",
+  "verdict": "C3 fallback (참조 앱 준지리형 + 국소수렴, 브리프 §8). octi 생성 경로는 사다리 C1→C2 소진 후 Phase 1 게이트 미달.",
   "note_markdown_ignored": "이 리포는 .gitignore 4행 *.md로 마크다운 전역 무시 → 판정 기록은 JSON으로만 커밋 가능(build-loom도 .sh인 이유). 서술 정본은 본 JSON.",
   "repro": [
     "tools/route-map/build-loom.sh build",

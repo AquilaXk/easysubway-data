@@ -1,0 +1,153 @@
+#!/usr/bin/env node
+// Lineage-preserving compaction & archival tool for tools/datapack/release/source-snapshots.json.
+// Strips heavy inline observation payloads ONLY from superseded historical entries outside the
+// retention window while preserving:
+//  1) Every active ledger head and every snapshotId pinned by candidate-build-spec.json bit-for-bit,
+//  2) The complete singly-linked lineage chain (validateLineage passes identically),
+//  3) Cryptographic SHA-256 digests (compactedInlinePayloadDigests) for every stripped field,
+//  4) Optional gzipped JSONL archive of full pre-compaction entries for auditability.
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { isMainModule } from "../lib/is-main-module.mjs";
+import { validateLineage } from "./source-snapshot-policy.mjs";
+
+export const DEFAULT_KEEP_RECENT_PER_SOURCE = 3;
+export const COMPACTABLE_INLINE_FIELDS = Object.freeze([
+  "publicStaticNetworkV2Observation",
+  "routeMapLayoutArtifact",
+  "providerRecordHashes",
+]);
+
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+/**
+ * Compacts superseded historical entries in a source-snapshots ledger.
+ * Active heads, pinned snapshot IDs, and the most recent `keepRecentPerSource`
+ * entries per source are preserved byte-for-byte.
+ */
+export function compactSourceSnapshotsLedger(snapshots, {
+  keepRecentPerSource = DEFAULT_KEEP_RECENT_PER_SOURCE,
+  pinnedSnapshotIds = [],
+  compactFields = COMPACTABLE_INLINE_FIELDS,
+} = {}) {
+  if (!Number.isSafeInteger(keepRecentPerSource) || keepRecentPerSource < 1) {
+    throw new RangeError("keepRecentPerSource must be an integer >= 1");
+  }
+  const beforeLineage = validateLineage(snapshots);
+  const protectedIds = new Set([
+    ...Object.values(beforeLineage.headsBySource),
+    ...pinnedSnapshotIds,
+  ]);
+  for (const chain of Object.values(beforeLineage.chainsBySource)) {
+    if (chain.length > 0) protectedIds.add(chain[0]);
+    for (const id of chain.slice(-keepRecentPerSource)) {
+      protectedIds.add(id);
+    }
+  }
+  for (const entry of snapshots) {
+    if (entry.previousSnapshotId == null || entry.rootSupersession != null) {
+      protectedIds.add(entry.snapshotId);
+    }
+  }
+
+  const archivedEntries = [];
+  const compacted = snapshots.map((entry) => {
+    if (protectedIds.has(entry.snapshotId)) {
+      return structuredClone(entry);
+    }
+    const strippedDigests = {};
+    let strippedAny = false;
+    const next = {};
+    for (const [key, value] of Object.entries(entry)) {
+      if (compactFields.includes(key) && value != null) {
+        strippedDigests[key] = sha256(JSON.stringify(value));
+        strippedAny = true;
+      } else {
+        next[key] = structuredClone(value);
+      }
+    }
+    if (!strippedAny) {
+      return structuredClone(entry);
+    }
+    archivedEntries.push(structuredClone(entry));
+    next.compactedInlinePayloadDigests = {
+      ...(entry.compactedInlinePayloadDigests ?? {}),
+      ...strippedDigests,
+    };
+    return next;
+  });
+
+  const afterLineage = validateLineage(compacted);
+  if (JSON.stringify(afterLineage.headsBySource) !== JSON.stringify(beforeLineage.headsBySource)
+    || JSON.stringify(afterLineage.chainsBySource) !== JSON.stringify(beforeLineage.chainsBySource)) {
+    throw new Error("LEDGER_COMPACTION_LINEAGE_DRIFT");
+  }
+
+  return {
+    compacted,
+    archivedEntries,
+    stats: {
+      totalEntries: snapshots.length,
+      protectedEntries: protectedIds.size,
+      compactedEntries: archivedEntries.length,
+      beforeBytes: Buffer.byteLength(JSON.stringify(snapshots, null, 2)),
+      afterBytes: Buffer.byteLength(JSON.stringify(compacted, null, 2)),
+    },
+  };
+}
+
+function parseArgs(argv) {
+  const options = { keepRecent: DEFAULT_KEEP_RECENT_PER_SOURCE, check: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === "--check") {
+      options.check = true;
+      continue;
+    }
+    if (!token?.startsWith("--") || index + 1 >= argv.length) {
+      throw new Error("usage: compact-source-snapshots-ledger.mjs --ledger <json> [--candidate <json>] [--keep-recent <n>] [--output <json>] [--archive <jsonl.gz>] [--check]");
+    }
+    const key = token.slice(2);
+    const value = argv[index + 1];
+    index += 1;
+    if (key === "keep-recent") {
+      options.keepRecent = Number.parseInt(value, 10);
+    } else if (["ledger", "candidate", "output", "archive"].includes(key)) {
+      options[key] = value;
+    } else {
+      throw new Error(`unknown flag: --${key}`);
+    }
+  }
+  if (!options.ledger) throw new Error("--ledger is required");
+  return options;
+}
+
+if (isMainModule(import.meta.url)) {
+  try {
+    const args = parseArgs(process.argv.slice(2));
+    const ledger = JSON.parse(await readFile(path.resolve(args.ledger), "utf8"));
+    const pinnedSnapshotIds = args.candidate
+      ? (JSON.parse(await readFile(path.resolve(args.candidate), "utf8")).sourceSnapshotIds ?? [])
+      : [];
+    const { compacted, archivedEntries, stats } = compactSourceSnapshotsLedger(ledger, {
+      keepRecentPerSource: args.keepRecent,
+      pinnedSnapshotIds,
+    });
+    if (!args.check) {
+      if (args.archive && archivedEntries.length > 0) {
+        const jsonl = `${archivedEntries.map((row) => JSON.stringify(row)).join("\n")}\n`;
+        await writeFile(path.resolve(args.archive), gzipSync(Buffer.from(jsonl, "utf8"), { level: 9, mtime: 0 }));
+      }
+      if (args.output) {
+        await writeFile(path.resolve(args.output), `${JSON.stringify(compacted, null, 2)}\n`);
+      }
+    }
+    process.stdout.write(`${JSON.stringify(stats)}\n`);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "ledger compaction failed");
+    process.exitCode = 1;
+  }
+}

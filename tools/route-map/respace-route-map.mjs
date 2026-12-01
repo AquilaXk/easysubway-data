@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // #1789 재간격(schematic respacing): 준지리형 수도권 기하의 인접 역 간격을
-// 8선형 방향 보존 아래 [min,max]로 정규화한다(도심 확대·외곽 압축 — 카카오·
+// 8선형 방향 보존 아래 [min,max]로 정규화한다(도심 확대·외곽 압축 — 참조 앱·
 // 서울시 신형 노선도의 준균일 간격 문법). 스펙:
 // docs/superpowers/specs/2026-07-06-route-map-respacing-design.md
 

@@ -610,7 +610,7 @@ jobs:
             echo "${tracked_agent}" >&2
             exit 1
           fi
-          if git grep -inE "(\b(codex|coderabbit|copilot|anthropic|co-authored-by|chatgpt)\b|\.codex|\.coderabbit|\.gemini|\.agents)" -- ':!.gitignore' ':!.github/workflows/ci.yml' ':!CLAUDE.md' ':!.claude/**'; then
+          if git grep -inE "(\b(codex|coderabbit|copilot|anthropic|claude|gemini|co-authored-by|chatgpt)\b|\.codex|\.coderabbit|\.gemini|\.agents)" -- ':!.gitignore' ':!.github/workflows/ci.yml' ':!CLAUDE.md' ':!.claude/**'; then
             echo "unexpected AI or bot reference in tracked files" >&2
             exit 1
           fi

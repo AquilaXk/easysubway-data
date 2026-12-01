@@ -199,9 +199,13 @@ test("route map license decision pins 대안 A(self-drawn) 전환과 근거", ()
     "수도권은 public domain으로 attribution 목록에서 제외되어야 함",
   );
 
-  // 상용 앱 벤치마크가 URL과 함께 기록된다(카카오·네이버·Transit 등).
+  // 상용 앱 벤치마크가 URL과 함께 익명 참조 표기로 기록된다.
   const services = decision.similarServiceBenchmarks.map((b) => b.service);
-  for (const expected of ["카카오맵 / 카카오지하철", "네이버 지도", "Transit 앱"]) {
+  for (const expected of [
+    "참조 앱 A (국내 지하철 벡터 노선도)",
+    "참조 앱 B (국내 지도 벡터 렌더링)",
+    "참조 앱 C (해외 대중교통 도식 자동생성)",
+  ]) {
     assert.ok(
       services.includes(expected),
       `벤치마크에 ${expected}가 포함되어야 함`,

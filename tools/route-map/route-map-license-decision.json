@@ -240,22 +240,22 @@
   },
   "similarServiceBenchmarks": [
     {
-      "service": "카카오맵 / 카카오지하철",
-      "approach": "원본 이미지가 아닌 자체 벡터 지도·노선도. 2025-06 '초정밀 지하철'은 벡터 선로 geometry 위에 실시간 열차 위치를 렌더링(수도권 23개 노선 + 부산 1~4호선). 정적 노선도와 실시간 overlay 분리.",
+      "service": "참조 앱 A (국내 지하철 벡터 노선도)",
+      "approach": "원본 이미지가 아닌 자체 벡터 지도·노선도. 2025-06 기준 벡터 선로 geometry 위에 실시간 열차 위치를 렌더링(수도권 23개 노선 + 부산 1~4호선). 정적 노선도와 실시간 overlay 분리.",
       "url": "https://www.kakaocorp.com/page/detail/11586"
     },
     {
-      "service": "네이버 지도",
-      "approach": "NAVER DEVIEW 2013: SVG 원본을 구조화 데이터로 변환해 자체 벡터 렌더링 엔진으로 노선도를 그린다(원본 디지털화 + 클라이언트 벡터 엔진).",
+      "service": "참조 앱 B (국내 지도 벡터 렌더링)",
+      "approach": "공개 기술 발표(2013): SVG 원본을 구조화 데이터로 변환해 자체 벡터 렌더링 엔진으로 노선도를 그린다(원본 디지털화 + 클라이언트 벡터 엔진).",
       "url": "https://deview.kr/2013/detail.nhn?topicSeq=10"
     },
     {
-      "service": "Transit 앱",
+      "service": "참조 앱 C (해외 대중교통 도식 자동생성)",
       "approach": "GTFS 데이터에서 도식 노선도 geometry 자동 생성(ILP 기반 노선 배치, arc 곡선). 원본 이미지 없이 사실 데이터에서 도식화.",
       "url": "https://blog.transitapp.com/how-we-built-the-worlds-prettiest-auto-generated-transit-maps-12d0c6fa502f/"
     },
     {
-      "service": "Google Maps",
+      "service": "참조 앱 D (글로벌 벡터 타일 지도)",
       "approach": "이미지 타일 대신 vector tiles를 클라이언트에서 동적 렌더링(확대 선명도·오프라인·라벨 제어).",
       "url": "https://googlemobile.blogspot.com/2010/12/under-hood-of-google-maps-50-for.html"
     },
