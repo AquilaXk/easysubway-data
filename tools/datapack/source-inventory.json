@@ -2263,8 +2263,8 @@
       "requiredForProductionPack": true,
       "productionUseAllowed": true,
       "updateFrequency": "daily admission refresh",
-      "observedDataUpdatedAt": "2026-08-28",
-      "retrievedAt": "2026-08-28",
+      "observedDataUpdatedAt": "2026-12-01",
+      "retrievedAt": "2026-12-01",
       "license": {
         "type": "PUBLIC_DATA_FREE_USE",
         "name": "공공데이터포털 이용허락범위 제한 없음",
@@ -2338,18 +2338,18 @@
       "registrationEvidence": {
         "artifactKind": "source-registration-evidence",
         "sourceId": "incheon-transit-accessibility",
-        "snapshotId": "incheon-transit-accessibility-20260828T043356000Z",
-        "capturedAt": "2026-08-28T04:33:56.000Z",
-        "snapshotFileSha256": "e057ac1dc959d116053c300cc5eab7e2e125979c4fd0155403e15e532b7d0a8b",
-        "snapshotRawSha256": "3f29b437f2c6f4145dea67535839684223f8458d610b241580ed0a6a499ba67c",
-        "rawObjectUri": "oci://axvym6vk8g7i/easysubway-datapacks/source-raw/incheon-transit-accessibility/20260828/ccfac4c6c454fe2c2b81373a33909e4bd34cc9ff6b0186276a28226a2262610f.json",
-        "rawObjectSha256": "ccfac4c6c454fe2c2b81373a33909e4bd34cc9ff6b0186276a28226a2262610f",
-        "contentSha256": "95017fce6e5ba984e1d43281891d57e6d2e49347939c118e1c36e5c67c905bd3",
+        "snapshotId": "incheon-transit-accessibility-20261201T185908174Z",
+        "capturedAt": "2026-12-01T18:59:08.174Z",
+        "snapshotFileSha256": "b937d2fa151d17782ce24ce29e1c519da6849f7ce627b8ec29c0aaf78bcd5099",
+        "snapshotRawSha256": "4121975f94af98ab3f8630eeb8c3fbeb375219af9edadae99c45a450f1d03cab",
+        "rawObjectUri": "oci://axvym6vk8g7i/easysubway-datapacks/source-raw/incheon-transit-accessibility/20261201/2e2f0cd3ab20e347d807e848e90cf46eda8196bd5aee839d8baf15ca19c3c16f.json",
+        "rawObjectSha256": "2e2f0cd3ab20e347d807e848e90cf46eda8196bd5aee839d8baf15ca19c3c16f",
+        "contentSha256": "dc27509243eb97249ba274f676fba7477f54893ab2c9fdf9ebe7e47b63f8ac32",
         "normalizedSchemaFingerprint": "793a13f30d59d005223245f2c7211351c3fbcc54708fc9cf895d39723c413a19",
-        "claimBindingsSha256": "4db2f809148010d34fc89de0902e5709e7c19fefde29d03cf2b4504da43c5045",
+        "claimBindingsSha256": "9f81be015b68e495485a28ec30129e34269ffd84768edfd03dda9c02cd47a5cd",
         "capturedTopology": {
           "sourceId": "incheon-transit-station-info",
-          "snapshotId": "incheon-transit-station-info-20260828",
+          "snapshotId": "incheon-transit-station-info-20261126",
           "contentSha256": "9b0ac6b9f7130620c8efb0b2e8ef35bbaed070b69c02d24a192ea09f57c37e6a",
           "claimTopologySha256": "63e040f2bc7fb43b383e523be4f84a705c1f68ad6d9b07bd117a22c3ae5d9924"
         },
@@ -2357,7 +2357,7 @@
         "coverageCount": 71,
         "claimBindingCount": 426,
         "adminReviewRecordHash": "3c705c2f2d65bd171d2cd4125266c63d0c3dee506cd76405e727573955f580f4",
-        "registeredAt": "2026-08-29T09:57:42.200Z"
+        "registeredAt": "2026-12-01T18:59:10.825Z"
       }
     },
     {
