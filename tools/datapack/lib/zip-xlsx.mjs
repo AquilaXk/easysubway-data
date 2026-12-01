@@ -257,13 +257,20 @@ export function unzipXlsx(input, {
 const DEFAULT_MAX_MEMBER_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_MEMBER_ENTRY_BYTES = 1024 * 1024;
 
+function containsAsciiControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function assertSafeZipMemberPath(name) {
   if (
     typeof name !== "string"
     || name.length === 0
     || name.length > 1_024
-    || name.includes("\0")
-    || /[\x00-\x1f\x7f]/.test(name)
+    || containsAsciiControlChar(name)
     || name.includes("\\")
     || name.startsWith("/")
     || name.endsWith("/")
@@ -278,35 +285,13 @@ function assertSafeZipMemberPath(name) {
   }
 }
 
-/**
- * Bounded, fail-closed in-process ZIP single-member reader (exact UTF-8 lookup; no subprocess).
- * Supports data-descriptor entries via central directory metadata while bounding archive, count,
- * and decompressed output sizes and rejecting symlinks, encrypted entries, zip-slip paths, and CRC mismatches.
- */
-export function readBoundedZipMemberBytes(archiveBytes, member, {
-  maxArchiveBytes = DEFAULT_MAX_MEMBER_ARCHIVE_BYTES,
-  maxEntries = DEFAULT_MAX_ZIP_ENTRIES,
-  maxEntryBytes = DEFAULT_MAX_MEMBER_ENTRY_BYTES,
-} = {}) {
-  assertSafeZipMemberPath(member);
-  const buf = Buffer.isBuffer(archiveBytes)
-    ? archiveBytes
-    : archiveBytes instanceof Uint8Array
-      ? Buffer.from(archiveBytes.buffer, archiveBytes.byteOffset, archiveBytes.byteLength)
-      : (() => { throw new TypeError("artifact zip must be a Buffer or Uint8Array"); })();
-  if (buf.length < 22) throw new Error("artifact zip is empty or truncated");
-  if (buf.length > maxArchiveBytes) throw new Error(`artifact zip exceeds limit (${maxArchiveBytes} bytes)`);
-
-  let eocdPos = -1;
-  const minPos = Math.max(0, buf.length - 22 - MAX_ZIP_COMMENT_LENGTH);
-  for (let i = buf.length - 22; i >= minPos; i -= 1) {
-    if (buf.readUInt32LE(i) === EOCD_SIG && buf.readUInt16LE(i + 20) === buf.length - (i + 22)) {
-      eocdPos = i;
-      break;
-    }
+function parseArtifactCentralDirectoryMeta(buf, maxEntries) {
+  let eocdPos;
+  try {
+    eocdPos = findEocdOffset(buf);
+  } catch {
+    throw new Error("artifact zip EOCD record not found");
   }
-  if (eocdPos < 0) throw new Error("artifact zip EOCD record not found");
-
   const diskNum = buf.readUInt16LE(eocdPos + 4);
   const cdDisk = buf.readUInt16LE(eocdPos + 6);
   const diskEntries = buf.readUInt16LE(eocdPos + 8);
@@ -324,7 +309,10 @@ export function readBoundedZipMemberBytes(archiveBytes, member, {
   }
   const cdEnd = cdOffset + cdSize;
   if (cdEnd > eocdPos) throw new Error("artifact zip central directory extends past EOCD");
+  return { totalEntries, cdOffset, cdEnd };
+}
 
+function locateArtifactMemberEntry(buf, { totalEntries, cdOffset, cdEnd }, member) {
   const seen = new Set();
   let target = null;
   let pos = cdOffset;
@@ -366,11 +354,10 @@ export function readBoundedZipMemberBytes(archiveBytes, member, {
   }
   if (pos !== cdEnd) throw new Error("artifact zip central directory size mismatch");
   if (!target) throw new Error(`artifact zip member not found: ${member}`);
-  if ((target.flags & 0x0001) !== 0) throw new Error(`encrypted zip entry unsupported: ${member}`);
-  if (target.uncompSize > maxEntryBytes) {
-    throw new Error(`zip entry ${member} exceeds limit (${maxEntryBytes} bytes)`);
-  }
+  return target;
+}
 
+function extractVerifiedMemberPayload(buf, cdOffset, member, target, maxEntryBytes) {
   const lh = target.localOffset;
   if (lh + 30 > cdOffset || buf.readUInt32LE(lh) !== LOCAL_FILE_HEADER_SIG) {
     throw new Error(`invalid zip local file header for ${member}`);
@@ -412,4 +399,31 @@ export function readBoundedZipMemberBytes(archiveBytes, member, {
     throw new Error(`zip entry ${member} crc32 mismatch`);
   }
   return data;
+}
+
+/**
+ * Bounded, fail-closed in-process ZIP single-member reader (exact UTF-8 lookup; no subprocess).
+ * Supports data-descriptor entries via central directory metadata while bounding archive, count,
+ * and decompressed output sizes and rejecting symlinks, encrypted entries, zip-slip paths, and CRC mismatches.
+ */
+export function readBoundedZipMemberBytes(archiveBytes, member, {
+  maxArchiveBytes = DEFAULT_MAX_MEMBER_ARCHIVE_BYTES,
+  maxEntries = DEFAULT_MAX_ZIP_ENTRIES,
+  maxEntryBytes = DEFAULT_MAX_MEMBER_ENTRY_BYTES,
+} = {}) {
+  requirePositiveLimit(maxArchiveBytes, "maxArchiveBytes");
+  requirePositiveLimit(maxEntries, "maxEntries");
+  requirePositiveLimit(maxEntryBytes, "maxEntryBytes");
+  assertSafeZipMemberPath(member);
+  const buf = asByteBuffer(archiveBytes);
+  if (buf.length < 22) throw new Error("artifact zip is empty or truncated");
+  if (buf.length > maxArchiveBytes) throw new Error(`artifact zip exceeds limit (${maxArchiveBytes} bytes)`);
+
+  const cdMeta = parseArtifactCentralDirectoryMeta(buf, maxEntries);
+  const target = locateArtifactMemberEntry(buf, cdMeta, member);
+  if ((target.flags & 0x0001) !== 0) throw new Error(`encrypted zip entry unsupported: ${member}`);
+  if (target.uncompSize > maxEntryBytes) {
+    throw new Error(`zip entry ${member} exceeds limit (${maxEntryBytes} bytes)`);
+  }
+  return extractVerifiedMemberPayload(buf, cdMeta.cdOffset, member, target, maxEntryBytes);
 }

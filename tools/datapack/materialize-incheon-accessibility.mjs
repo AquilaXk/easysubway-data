@@ -590,14 +590,17 @@ function requiredSource(inventory, snapshot, snapshotBytes, topologySnapshot, to
   if (!new RegExp(`^${SOURCE_ID}-\\d{8}T\\d{9}Z$`, "u").test(snapshot.snapshotId ?? "")) {
     throw new Error(`${SOURCE_ID} snapshotId is invalid`);
   }
-  const version = snapshot.snapshotId.slice(SOURCE_ID.length + 1, SOURCE_ID.length + 9);
-  if (version !== compactSeoulDate(snapshot.capturedAt)) {
-    throw new Error(`${SOURCE_ID} snapshotId must match capturedAt Asia/Seoul date`);
-  }
   const capturedAt = Date.parse(snapshot.capturedAt);
   const freshUntil = Date.parse(snapshot.freshUntil);
   const observedNow = now instanceof Date ? now.getTime() : Number.NaN;
-  if (!Number.isFinite(capturedAt) || !Number.isFinite(freshUntil) || freshUntil <= capturedAt
+  if (!Number.isFinite(capturedAt)) {
+    throw new Error(`${SOURCE_ID} evidence freshness is invalid`);
+  }
+  const expectedSnapshotId = `${SOURCE_ID}-${new Date(capturedAt).toISOString().replaceAll(/[-:.]/gu, "")}`;
+  if (snapshot.snapshotId !== expectedSnapshotId) {
+    throw new Error(`${SOURCE_ID} snapshotId must match capturedAt UTC timestamp`);
+  }
+  if (!Number.isFinite(freshUntil) || freshUntil <= capturedAt
     || !Number.isFinite(observedNow) || observedNow < capturedAt || observedNow >= freshUntil) {
     throw new Error(`${SOURCE_ID} evidence freshness is invalid`);
   }
@@ -752,13 +755,6 @@ function packSource(source, snapshot) {
     fields: [...source.fieldsProvided],
     coverageScope: structuredClone(source.coverageScope),
   };
-}
-
-function compactSeoulDate(value) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date(value)).map(({ type, value: part }) => [type, part]));
-  return `${parts.year}${parts.month}${parts.day}`;
 }
 
 function isSha256(value) { return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value); }

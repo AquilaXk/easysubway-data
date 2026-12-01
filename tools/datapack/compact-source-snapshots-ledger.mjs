@@ -53,6 +53,7 @@ export function compactSourceSnapshotsLedger(snapshots, {
     }
   }
 
+  const compactFieldSet = new Set(compactFields);
   const archivedEntries = [];
   const compacted = snapshots.map((entry) => {
     if (protectedIds.has(entry.snapshotId)) {
@@ -62,7 +63,7 @@ export function compactSourceSnapshotsLedger(snapshots, {
     let strippedAny = false;
     const next = {};
     for (const [key, value] of Object.entries(entry)) {
-      if (compactFields.includes(key) && value != null) {
+      if (compactFieldSet.has(key) && value != null) {
         strippedDigests[key] = sha256(JSON.stringify(value));
         strippedAny = true;
       } else {
@@ -99,7 +100,7 @@ export function compactSourceSnapshotsLedger(snapshots, {
   };
 }
 
-function parseArgs(argv) {
+export function parseCompactLedgerArgs(argv) {
   const options = { keepRecent: DEFAULT_KEEP_RECENT_PER_SOURCE, check: false };
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -114,7 +115,10 @@ function parseArgs(argv) {
     const value = argv[index + 1];
     index += 1;
     if (key === "keep-recent") {
-      options.keepRecent = Number.parseInt(value, 10);
+      if (!/^[1-9]\d*$/u.test(value)) {
+        throw new RangeError("--keep-recent must be a positive integer");
+      }
+      options.keepRecent = Number(value);
     } else if (["ledger", "candidate", "output", "archive"].includes(key)) {
       options[key] = value;
     } else {
@@ -127,7 +131,7 @@ function parseArgs(argv) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseCompactLedgerArgs(process.argv.slice(2));
     const ledger = JSON.parse(await readFile(path.resolve(args.ledger), "utf8"));
     const pinnedSnapshotIds = args.candidate
       ? (JSON.parse(await readFile(path.resolve(args.candidate), "utf8")).sourceSnapshotIds ?? [])

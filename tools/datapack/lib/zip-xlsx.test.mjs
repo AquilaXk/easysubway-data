@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
 
-import { unzipXlsx } from "./zip-xlsx.mjs";
+import { readBoundedZipMemberBytes, unzipXlsx } from "./zip-xlsx.mjs";
 
 function makeZip(entries) {
   const locals = [];
@@ -160,4 +160,19 @@ test("unzipXlsx rejects missing EOCD, CRC32 checksum mismatch, and Central Direc
   const nameOffset = 30;
   tamperedHeader.write("Y", nameOffset);
   assert.throws(() => unzipXlsx(tamperedHeader), /central directory mismatch/i);
+});
+
+test("readBoundedZipMemberBytes enforces positive limits, blocks ASCII control characters, and reads exact members", () => {
+  const valid = makeZip([
+    { name: "evidence/digest.json", method: 8, data: Buffer.from("{\"ok\":true}") },
+  ]);
+  assert.equal(readBoundedZipMemberBytes(valid, "evidence/digest.json").toString("utf8"), "{\"ok\":true}");
+  assert.throws(() => readBoundedZipMemberBytes(valid, "evidence/digest.json", { maxArchiveBytes: 0 }), /positive integer/);
+  assert.throws(() => readBoundedZipMemberBytes(valid, "evidence/digest.json", { maxEntries: -1 }), /positive integer/);
+  assert.throws(() => readBoundedZipMemberBytes(valid, "evidence/digest.json", { maxEntryBytes: 0 }), /positive integer/);
+  for (const badName of ["bad\x00name.json", "bad\x1fname.json", "bad\x7fname.json", "bad\nname.json"]) {
+    assert.throws(() => readBoundedZipMemberBytes(valid, badName), /unsafe zip entry path/);
+    const poisonedZip = makeZip([{ name: badName, method: 0, data: Buffer.from("x") }]);
+    assert.throws(() => readBoundedZipMemberBytes(poisonedZip, "other.json"), /unsafe zip entry path/);
+  }
 });

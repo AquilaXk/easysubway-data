@@ -683,6 +683,85 @@ test("후속 갱신 스냅샷(657·1)은 최초 admissionEvidence를 유지한 �
   }), /inventory evidence/);
 });
 
+test("후속 갱신 스냅샷은 UTC와 KST 날짜가 갈리는 시각(15:00~23:59Z)에도 정상 materialize되고 타임스탬프 불일치는 fail closed한다", async () => {
+  const values = await inputs({ materializeIncheon: false });
+  const [elevatorBytes, escalatorBytes, wheelchairBytes, freshnessPolicy] = await Promise.all([
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv")),
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv")),
+    readFile(path.join(root, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv")),
+    readJson("release/product-gates/datapack-freshness-sla.json"),
+  ]);
+  const currentTopology = {
+    ...values.topologySnapshot,
+    snapshotId: values.inventory.sources.find(({ id }) => id === "incheon-transit-station-info")
+      .topologyAdmissionEvidence.snapshotId,
+  };
+  // 2026-12-01T16:37:00.000Z == 2026-12-02T01:37:00+09:00 (UTC 12/01 vs KST 12/02)
+  const rolloverAt = new Date("2026-12-01T16:37:00.000Z");
+  const rolloverSnapshot = collectIncheonAccessibility({
+    elevatorBytes,
+    escalatorBytes,
+    wheelchairBytes,
+    topologySnapshot: currentTopology,
+    freshnessPolicy,
+    now: rolloverAt,
+  });
+  const rolloverBytes = Buffer.from(`${JSON.stringify(rolloverSnapshot, null, 2)}\n`);
+  const nextInventory = structuredClone(values.inventory);
+  const incheonSource = nextInventory.sources.find(({ id }) => id === SOURCE_ID);
+  const fakeRawSha = createHash("sha256").update("rollover-raw").digest("hex");
+  incheonSource.registrationEvidence = {
+    ...incheonSource.registrationEvidence,
+    snapshotId: rolloverSnapshot.snapshotId,
+    capturedAt: rolloverSnapshot.capturedAt,
+    snapshotFileSha256: createHash("sha256").update(rolloverBytes).digest("hex"),
+    snapshotRawSha256: rolloverSnapshot.rawSha256,
+    rawObjectUri: `oci://axvym6vk8g7i/easysubway-datapacks/source-raw/${SOURCE_ID}/20261201/${fakeRawSha}.json`,
+    rawObjectSha256: fakeRawSha,
+    contentSha256: rolloverSnapshot.contentSha256,
+    normalizedSchemaFingerprint: rolloverSnapshot.schemaFingerprint,
+    claimBindingsSha256: rolloverSnapshot.claimBindingsSha256,
+    capturedTopology: {
+      sourceId: "incheon-transit-station-info",
+      snapshotId: currentTopology.snapshotId,
+      contentSha256: currentTopology.contentSha256,
+      claimTopologySha256: createHash("sha256").update(JSON.stringify(
+        [...currentTopology.scope]
+          .map(({ stationId, lineId, stationCode }) => ({ stationId, lineId, stationCode }))
+          .sort((left, right) => `${left.lineId}:${left.stationCode}:${left.stationId}`
+            .localeCompare(`${right.lineId}:${right.stationCode}:${right.stationId}`)),
+      )).digest("hex"),
+    },
+    registeredAt: "2026-12-01T16:38:00.000Z",
+  };
+  const admission = admittedIncheonAccessibilityEvidence({
+    sourceInventory: nextInventory,
+    snapshot: rolloverSnapshot,
+    snapshotBytes: rolloverBytes,
+    topologySnapshot: currentTopology,
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T16:39:00.000Z"),
+  });
+  assert.equal(admission.snapshotId, "incheon-transit-accessibility-20261201T163700000Z");
+
+  // snapshotId 타임스탬프가 capturedAt UTC와 1초라도 다르면 거부한다.
+  const mismatchedSnapshot = structuredClone(rolloverSnapshot);
+  mismatchedSnapshot.snapshotId = "incheon-transit-accessibility-20261201T163701000Z";
+  const mismatchedBytes = Buffer.from(`${JSON.stringify(mismatchedSnapshot, null, 2)}\n`);
+  const mismatchedInventory = structuredClone(nextInventory);
+  const mismatchedReg = mismatchedInventory.sources.find(({ id }) => id === SOURCE_ID).registrationEvidence;
+  mismatchedReg.snapshotId = mismatchedSnapshot.snapshotId;
+  mismatchedReg.snapshotFileSha256 = createHash("sha256").update(mismatchedBytes).digest("hex");
+  assert.throws(() => admittedIncheonAccessibilityEvidence({
+    sourceInventory: mismatchedInventory,
+    snapshot: mismatchedSnapshot,
+    snapshotBytes: mismatchedBytes,
+    topologySnapshot: currentTopology,
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T16:39:00.000Z"),
+  }), /snapshotId must match capturedAt UTC timestamp/);
+});
+
 async function readJson(relativePath) {
   return JSON.parse(await readFile(path.join(root, relativePath), "utf8"));
 }

@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { evaluateLedgerChange } from "../ci/source-ledger-gate.mjs";
 import { runIncheonAccessibilityCollector } from "./collect-incheon-accessibility.mjs";
+import { admittedIncheonAccessibilityEvidence } from "./materialize-incheon-accessibility.mjs";
+import { publishIncheonAccessibilityRawArtifact } from "./publish-incheon-accessibility-raw.mjs";
 import { registerCurrentIncheonAccessibilitySnapshot } from "./register-current-incheon-accessibility-snapshot.mjs";
 import { validateLineage } from "./source-snapshot-policy.mjs";
 
@@ -132,4 +135,92 @@ test("후속 인천 접근성 스냅샷 등록기는 저장소 내부 경로·�
     }),
     /stale/,
   );
+});
+
+test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit까지 자정 경계(16:37Z / 01:37 KST) E2E가 통과한다", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "incheon-e2e-repo-"));
+  const extRoot = await mkdtemp(path.join(os.tmpdir(), "incheon-e2e-ext-"));
+  t.after(() => Promise.all([
+    rm(repoRoot, { recursive: true, force: true }),
+    rm(extRoot, { recursive: true, force: true }),
+  ]));
+
+  const inventory = JSON.parse(await readFile(path.join(ROOT, "tools/datapack/source-inventory.json"), "utf8"));
+  const topologyRel = inventory.sources.find(({ id }) => id === "incheon-transit-station-info").topologyAdmissionEvidence.snapshotPath;
+  for (const rel of [
+    "tools/datapack/source-inventory.json",
+    "tools/datapack/release/source-snapshots.json",
+    "tools/datapack/source-governance-policy.json",
+    "release/product-gates/datapack-freshness-sla.json",
+    topologyRel,
+  ]) {
+    await mkdir(path.dirname(path.join(repoRoot, rel)), { recursive: true });
+    await cp(path.join(ROOT, rel), path.join(repoRoot, rel));
+  }
+
+  const baseLedger = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/release/source-snapshots.json"), "utf8"));
+  const observationRoot = path.join(extRoot, "observation");
+  const receiptPath = path.join(extRoot, "receipt.json");
+  const capturedAt = "2026-12-01T16:37:00.000Z";
+  await runIncheonAccessibilityCollector([
+    "--elevator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv"),
+    "--escalator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv"),
+    "--wheelchair-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15146049.csv"),
+    "--topology-snapshot", path.join(repoRoot, topologyRel),
+    "--observation-output", observationRoot,
+    "--captured-at", capturedAt,
+  ]);
+
+  const stored = new Map();
+  const fakeClient = {
+    async putObjectIfAbsent(key, body) {
+      stored.set(key, Buffer.from(body));
+      return true;
+    },
+    async readObject(key) {
+      const body = stored.get(key);
+      return body ? { exists: true, body } : { exists: false };
+    },
+  };
+
+  await publishIncheonAccessibilityRawArtifact({
+    observationRoot,
+    receiptPath,
+    repositoryRoot: repoRoot,
+    env: {
+      EASYSUBWAY_OBJECT_STORAGE_PREAUTH_BASE_URL:
+        "https://objectstorage.ap-seoul-1.oraclecloud.com/p/redacted/n/axvym6vk8g7i/b/easysubway-datapacks/o",
+    },
+    client: fakeClient,
+    now: new Date("2026-12-01T16:37:30.000Z"),
+  });
+
+  const reg = await registerCurrentIncheonAccessibilitySnapshot({
+    repositoryRoot: repoRoot,
+    observationRoot,
+    receiptPath,
+    now: new Date("2026-12-01T16:38:00.000Z"),
+  });
+  assert.equal(reg.status, "REGISTERED");
+  assert.equal(reg.snapshotId, "incheon-transit-accessibility-20261201T163700000Z");
+
+  const nextLedger = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/release/source-snapshots.json"), "utf8"));
+  const gate = evaluateLedgerChange({
+    baseLedger,
+    headLedger: nextLedger,
+    policy: JSON.parse(await readFile(path.join(ROOT, "tools/ci/source-ledger-change-policy.json"), "utf8")),
+  });
+  assert.deepEqual(gate.violations, [], `source-ledger-gate violations: ${JSON.stringify(gate.violations)}`);
+
+  const snapshotBytes = await readFile(path.join(repoRoot, `tools/datapack/sources/${reg.snapshotId}.json`));
+  const admission = admittedIncheonAccessibilityEvidence({
+    sourceInventory: JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/source-inventory.json"), "utf8")),
+    snapshot: JSON.parse(snapshotBytes.toString("utf8")),
+    snapshotBytes,
+    topologySnapshot: JSON.parse(await readFile(path.join(repoRoot, topologyRel), "utf8")),
+    topologyMode: "exact-current",
+    now: new Date("2026-12-01T16:39:00.000Z"),
+  });
+  assert.equal(admission.snapshotId, reg.snapshotId);
+  assert.equal(admission.facilityCount, 213);
 });

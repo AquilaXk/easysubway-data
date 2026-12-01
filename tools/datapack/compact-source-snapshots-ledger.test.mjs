@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
-import { compactSourceSnapshotsLedger } from "./compact-source-snapshots-ledger.mjs";
+import { compactSourceSnapshotsLedger, parseCompactLedgerArgs } from "./compact-source-snapshots-ledger.mjs";
 import { validateLineage } from "./source-snapshot-policy.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -43,9 +43,26 @@ test("compactSourceSnapshotsLedger는 활성 head·후보 고정 스냅샷과 �
       assert.equal(digest, sha256(JSON.stringify(archived[field])));
     }
   }
+
+  // 멱등성: 이미 압축된 원장을 다시 압축하면 추가 아카이브 0건이고 바이트가 동일하다.
+  const secondPass = compactSourceSnapshotsLedger(compacted, {
+    keepRecentPerSource: 3,
+    pinnedSnapshotIds: pinnedIds,
+  });
+  assert.equal(secondPass.stats.compactedEntries, 0);
+  assert.equal(secondPass.archivedEntries.length, 0);
+  assert.equal(secondPass.stats.afterBytes, secondPass.stats.beforeBytes);
 });
 
-test("compactSourceSnapshotsLedger는 잘못된 보존 개수(0 이하)를 fail closed로 거부한다", () => {
+test("compactSourceSnapshotsLedger와 CLI 인자 파서는 잘못된 보존 개수·비정수 문자열·미지원 플래그를 fail closed로 거부한다", () => {
   assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: 0 }), /keepRecentPerSource/);
   assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: -1 }), /keepRecentPerSource/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "3abc"]), /positive integer/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "0"]), /positive integer/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--unknown", "x"]), /unknown flag/);
+  assert.throws(() => parseCompactLedgerArgs([]), /--ledger is required/);
+  assert.deepEqual(
+    parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "5", "--check"]),
+    { ledger: "a.json", keepRecent: 5, check: true },
+  );
 });
