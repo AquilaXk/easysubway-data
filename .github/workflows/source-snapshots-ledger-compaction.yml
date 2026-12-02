@@ -55,6 +55,7 @@ jobs:
           stats="$(node tools/datapack/compact-source-snapshots-ledger.mjs \
             --ledger tools/datapack/release/source-snapshots.json \
             --candidate tools/datapack/release/candidate-build-spec.json \
+            --preserve-admission tools/datapack/release/facility-source-admission.json \
             --keep-recent "${KEEP_RECENT}" \
             --check)"
           printf '%s\n' "${stats}" | tee "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}/stats.json"
@@ -70,12 +71,14 @@ jobs:
           node tools/datapack/compact-source-snapshots-ledger.mjs \
             --ledger tools/datapack/release/source-snapshots.json \
             --candidate tools/datapack/release/candidate-build-spec.json \
+            --preserve-admission tools/datapack/release/facility-source-admission.json \
             --keep-recent "${KEEP_RECENT}" \
             --output tools/datapack/release/source-snapshots.json \
             --archive "${COMPACTION_ARCHIVE}"
           recheck="$(node tools/datapack/compact-source-snapshots-ledger.mjs \
             --ledger tools/datapack/release/source-snapshots.json \
             --candidate tools/datapack/release/candidate-build-spec.json \
+            --preserve-admission tools/datapack/release/facility-source-admission.json \
             --keep-recent "${KEEP_RECENT}" \
             --check)"
           remaining="$(node --input-type=module -e 'const s = JSON.parse(process.argv[1]); process.stdout.write(String(s.compactedEntries));' "${recheck}")"
@@ -100,6 +103,7 @@ jobs:
             --output "${COMPACTION_GATE_OUTPUT}"
           node --test \
             tools/datapack/compact-source-snapshots-ledger.test.mjs \
+            tools/datapack/build-facility-source-admission.test.mjs \
             tools/datapack/source-governance.test.mjs
       - name: Upload compaction archive and stats
         if: ${{ always() }}

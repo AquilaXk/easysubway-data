@@ -39,6 +39,8 @@ test("Source Snapshots Ledger Compaction 워크플로는 주간 스케줄·최�
   }
   assert.match(yml, /node tools\/datapack\/compact-source-snapshots-ledger\.mjs/u);
   assert.match(yml, /--candidate tools\/datapack\/release\/candidate-build-spec\.json/u);
+  const preserveAdmissionMatches = [...yml.matchAll(/--preserve-admission tools\/datapack\/release\/facility-source-admission\.json/gu)];
+  assert.equal(preserveAdmissionMatches.length, 3, "check·compact·recheck 모두 historical facility admission 보호 플래그를 전달해야 한다");
   assert.match(yml, /--archive "\$\{COMPACTION_ARCHIVE\}"/u);
   assert.match(yml, /\[\[ "\$\{remaining\}" == "0" \]\]/u);
   assert.match(yml, /verifyCurrentStaticNetworkSuccessorHeads/u, "압축 후 커밋·푸시 전에 V2 successor head 계보 검증을 실행해야 한다");
@@ -53,6 +55,7 @@ test("Source Snapshots Ledger Compaction 워크플로는 주간 스케줄·최�
   const testPaths = [...testInvocationMatch[1].matchAll(/tools\/[^\s\\]+/gu)].map((match) => match[0]);
   assert.deepEqual(testPaths, [
     "tools/datapack/compact-source-snapshots-ledger.test.mjs",
+    "tools/datapack/build-facility-source-admission.test.mjs",
     "tools/datapack/source-governance.test.mjs",
   ]);
   for (const relativeTestPath of testPaths) {

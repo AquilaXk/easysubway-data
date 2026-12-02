@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { verifyCurrentStaticNetworkSuccessorHeads } from "./activate-current-source-set.mjs";
 import {
   MIN_KEEP_RECENT_PER_SOURCE,
+  collectHistoricalAdmissionPinnedIds,
   collectV2SuccessorPredecessorIds,
   compactSourceSnapshotsLedger,
   parseCompactLedgerArgs,
@@ -154,6 +157,11 @@ test("compactSourceSnapshotsLedger와 CLI 인자 파서는 잘못된 보존 개�
   assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "999999999999999999999"]), /positive integer.*>= 2/);
   assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--unknown", "x"]), /unknown flag/);
   assert.throws(() => parseCompactLedgerArgs([]), /--ledger is required/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--preserve-admission", "adm.json"]), /--preserve-admission requires --candidate/);
+  assert.deepEqual(
+    parseCompactLedgerArgs(["--ledger", "a.json", "--candidate", "c.json", "--preserve-admission", "adm.json", "--check"]),
+    { ledger: "a.json", candidate: "c.json", preserveAdmissions: ["adm.json"], keepRecent: 3, check: true },
+  );
   assert.deepEqual(
     parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "2", "--check"]),
     { ledger: "a.json", keepRecent: 2, check: true },
@@ -233,5 +241,109 @@ test("compactSourceSnapshotsLedger는 최소 보존 개수(2)로 압축해도 V2
         /current v2 successor binding is invalid/,
       );
     }
+  }
+});
+
+test("collectHistoricalAdmissionPinnedIds는 커밋된 historical facility admission의 sourceSetSha256 원장 행을 원형 보존하고 변조를 fail closed로 거부한다", async () => {
+  const [ledger, candidate, admission] = await Promise.all([
+    readFile(path.join(ROOT, "tools/datapack/release/source-snapshots.json"), "utf8").then(JSON.parse),
+    readFile(path.join(ROOT, "tools/datapack/release/candidate-build-spec.json"), "utf8").then(JSON.parse),
+    readFile(path.join(ROOT, "tools/datapack/release/facility-source-admission.json"), "utf8").then(JSON.parse),
+  ]);
+  const historicalPinned = collectHistoricalAdmissionPinnedIds(ledger, {
+    candidateBuildSpec: candidate,
+    admission,
+  });
+  assert.equal(historicalPinned.size, 6);
+  for (const keepRecentPerSource of [2, 3]) {
+    const { compacted } = compactSourceSnapshotsLedger(ledger, {
+      keepRecentPerSource,
+      pinnedSnapshotIds: [...candidate.sourceSnapshotIds, ...historicalPinned],
+    });
+    const rechecked = collectHistoricalAdmissionPinnedIds(compacted, {
+      candidateBuildSpec: candidate,
+      admission,
+    });
+    assert.deepEqual([...rechecked], [...historicalPinned]);
+    const order = compacted.filter(({ snapshotId }) => historicalPinned.has(snapshotId));
+    assert.equal(sha256(JSON.stringify(order)), admission.candidate.sourceSetSha256);
+  }
+
+  // 반증 1: admission.candidate.sourceSetSha256이 어긋나면 fail closed로 거부한다.
+  const tamperedAdmission = structuredClone(admission);
+  tamperedAdmission.candidate.sourceSetSha256 = "0".repeat(64);
+  assert.throws(
+    () => collectHistoricalAdmissionPinnedIds(ledger, { candidateBuildSpec: candidate, admission: tamperedAdmission }),
+    /HISTORICAL_ADMISSION_SOURCE_SET_HASH_MISMATCH/,
+  );
+
+  // 반증 2: 보호 대상 행의 inline payload가 벗겨지면 해시 불일치로 즉시 거부한다.
+  const strippedLedger = structuredClone(ledger);
+  const targetRow = strippedLedger.find(({ snapshotId }) => snapshotId === "seoul-metro-accessibility-20260813T213842955Z");
+  assert.ok(targetRow?.providerRecordHashes, "historical facility admission 대상 행은 providerRecordHashes를 원형 보존해야 한다");
+  delete targetRow.providerRecordHashes;
+  assert.throws(
+    () => collectHistoricalAdmissionPinnedIds(strippedLedger, { candidateBuildSpec: candidate, admission }),
+    /HISTORICAL_ADMISSION_SOURCE_SET_HASH_MISMATCH/,
+  );
+
+  // 반증 3: 잘못된 observedAt·hash 입력은 거부한다.
+  assert.throws(
+    () => collectHistoricalAdmissionPinnedIds(ledger, { candidateBuildSpec: candidate, admission: { observedAt: "not-a-date", candidate: admission.candidate } }),
+    /HISTORICAL_ADMISSION_OBSERVED_AT_INVALID/,
+  );
+  assert.throws(
+    () => collectHistoricalAdmissionPinnedIds(ledger, { candidateBuildSpec: candidate, admission: { observedAt: admission.observedAt, candidate: { sourceSetSha256: "bad" } } }),
+    /HISTORICAL_ADMISSION_SOURCE_SET_HASH_INVALID/,
+  );
+});
+
+test("compact-source-snapshots-ledger CLI는 --preserve-admission으로 원장을 압축해도 historical admission 해시를 유지하고 변조 admission은 fail closed로 종료한다", async () => {
+  const workDir = await mkdtemp(path.join(os.tmpdir(), "compact-ledger-cli-"));
+  try {
+    const scriptPath = path.join(ROOT, "tools/datapack/compact-source-snapshots-ledger.mjs");
+    const ledgerPath = path.join(ROOT, "tools/datapack/release/source-snapshots.json");
+    const candidatePath = path.join(ROOT, "tools/datapack/release/candidate-build-spec.json");
+    const admissionPath = path.join(ROOT, "tools/datapack/release/facility-source-admission.json");
+    const outPath = path.join(workDir, "compacted.json");
+
+    const stdout = execFileSync(process.execPath, [
+      scriptPath,
+      "--ledger", ledgerPath,
+      "--candidate", candidatePath,
+      "--preserve-admission", admissionPath,
+      "--keep-recent", "2",
+      "--output", outPath,
+    ], { encoding: "utf8" });
+    const stats = JSON.parse(stdout);
+    assert.ok(Number.isSafeInteger(stats.totalEntries) && stats.totalEntries > 0);
+
+    const [compacted, candidate, admission] = await Promise.all([
+      readFile(outPath, "utf8").then(JSON.parse),
+      readFile(candidatePath, "utf8").then(JSON.parse),
+      readFile(admissionPath, "utf8").then(JSON.parse),
+    ]);
+    const recheckedIds = collectHistoricalAdmissionPinnedIds(compacted, {
+      candidateBuildSpec: candidate,
+      admission,
+    });
+    assert.equal(recheckedIds.size, 6);
+
+    const tamperedPath = path.join(workDir, "tampered-admission.json");
+    const tampered = structuredClone(admission);
+    tampered.candidate.sourceSetSha256 = "f".repeat(64);
+    await writeFile(tamperedPath, `${JSON.stringify(tampered, null, 2)}\n`);
+    assert.throws(
+      () => execFileSync(process.execPath, [
+        scriptPath,
+        "--ledger", ledgerPath,
+        "--candidate", candidatePath,
+        "--preserve-admission", tamperedPath,
+        "--check",
+      ], { encoding: "utf8", stdio: "pipe" }),
+      (error) => error.status === 1 && /HISTORICAL_ADMISSION_SOURCE_SET_HASH_MISMATCH/.test(String(error.stderr)),
+    );
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
   }
 });
