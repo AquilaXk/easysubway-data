@@ -714,6 +714,7 @@
     {"path":"tools/datapack/register-current-incheon-accessibility-snapshot.test.mjs","semanticOwner":"data622","classes":["required-pr"],"durationMs":200},
     {"path":"tools/datapack/run-current-incheon-accessibility-refresh.test.mjs","semanticOwner":"data622","classes":["required-pr"],"durationMs":20},
     {"path":"tools/datapack/compact-source-snapshots-ledger.test.mjs","semanticOwner":"data870","classes":["required-pr"],"durationMs":400},
+    {"path":"tools/ci/source-snapshots-ledger-compaction-workflow.test.mjs","semanticOwner":"data870","classes":["required-pr"],"durationMs":5},
     {"path":"tools/ci/refresh-open-pr-age.test.mjs","semanticOwner":"data939","classes":["required-pr"],"durationMs":40},
     {"path":"tools/ci/refresh-pr-required-ci.test.mjs","semanticOwner":"data939","classes":["required-pr"],"durationMs":20},
     {"path":"tools/ci/refresh-workflow-pull-request-lifecycle.test.mjs","semanticOwner":"data939","classes":["required-pr"],"durationMs":20},

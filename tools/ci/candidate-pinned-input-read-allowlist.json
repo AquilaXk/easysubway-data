@@ -21,6 +21,7 @@
     {
       "testFile": "tools/ci/decide-current-incheon-accessibility-refresh.test.mjs",
       "paths": [
+        "tools/datapack/release/source-snapshots.json",
         "tools/datapack/source-inventory.json"
       ],
       "reason": "CI 자동화·재검증 정책 테스트가 작업 트리 설정·인벤토리·SLA 계약을 기본 템플릿으로 읽는다."
@@ -88,6 +89,7 @@
         "tools/datapack/itx-cheongchun-coverage-contract.json",
         "tools/datapack/nationwide-coverage-targets.json",
         "tools/datapack/release/capital-production-canonical-pack.json",
+        "tools/datapack/release/source-snapshots.json",
         "tools/datapack/source-inventory.json",
         "tools/datapack/sources/capital-route-topology-20260724.json"
       ],
@@ -558,6 +560,7 @@
       "testFile": "tools/datapack/prepare-nationwide-candidate-run.test.mjs",
       "paths": [
         "release/product-gates/datapack-freshness-sla.json",
+        "tools/datapack/release/capital-production-canonical-pack.json",
         "tools/datapack/release/source-snapshots.json",
         "tools/datapack/source-governance-policy.json",
         "tools/datapack/source-inventory.json"
@@ -627,6 +630,7 @@
     {
       "testFile": "tools/datapack/register-current-incheon-accessibility-snapshot.test.mjs",
       "paths": [
+        "tools/datapack/release/source-snapshots.json",
         "tools/datapack/source-inventory.json"
       ],
       "reason": "원천 수집·물질화·등록·재바인딩 단위 테스트가 임시 격리 픽스처 구성을 위한 기본 템플릿 또는 현재 원장 계약으로 읽는다."

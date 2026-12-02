@@ -19,6 +19,7 @@ import {
   validateProductionIncheonAccessibilityFixture,
 } from "./materialize-incheon-accessibility.mjs";
 import { collectIncheonAccessibility } from "./collect-incheon-accessibility.mjs";
+import { topologySnapshotFreshUntil } from "./lib/topology-freshness-cutover.mjs";
 import { materializeIncheonStationInfo } from "./materialize-incheon-station-info.mjs";
 import { COVERAGE_REVIEW_NOW } from "./test-fixtures/coverage-review-clock.mjs";
 
@@ -49,10 +50,12 @@ async function inputs({ materializeIncheon = true } = {}) {
   );
   assert.equal(accessibilitySources.length, 1, "current Incheon accessibility source identity");
   const accessibilityAdmission = accessibilitySources[0].admissionEvidence;
+  const accessibilityRegistration = accessibilitySources[0].registrationEvidence;
   assert.equal(typeof incheonAdmission?.snapshotPath, "string");
   assert.equal(typeof incheonAdmission?.capturedAt, "string");
   assert.ok(Number.isFinite(Date.parse(incheonAdmission.capturedAt)));
   assert.equal(typeof accessibilityAdmission?.snapshotId, "string");
+  assert.equal(typeof accessibilityRegistration?.snapshotId, "string");
   const [
     regional,
     incheonBytes,
@@ -67,7 +70,7 @@ async function inputs({ materializeIncheon = true } = {}) {
       gwangjuAccessibilityNow,
     }),
     readFile(path.join(root, incheonAdmission.snapshotPath)),
-    readFile(path.join(root, `tools/datapack/sources/${accessibilityAdmission.snapshotId}.json`)),
+    readFile(path.join(root, `tools/datapack/sources/${accessibilityRegistration.snapshotId}.json`)),
   ]);
   const { accessibilityFixture: gwangjuAccessibilityFixture, inventory } = regional;
   const incheonSnapshot = JSON.parse(incheonBytes.toString("utf8"));
@@ -149,11 +152,16 @@ function rebindSuppliedTopologyInventory(inventory, snapshot) {
   return next;
 }
 
-function receiptBoundTopologySuccessor(snapshot) {
+function receiptBoundTopologySuccessor(snapshot, accessibilitySnapshot) {
   const successor = structuredClone(snapshot);
-  successor.capturedAt = "2026-08-29T04:30:44.000Z";
-  successor.freshUntil = "2026-08-30T04:30:44.000Z";
-  successor.snapshotId = "incheon-transit-station-info-20260829";
+  const anchorMs = Math.max(
+    Date.parse(snapshot.capturedAt),
+    Date.parse(accessibilitySnapshot?.capturedAt ?? snapshot.capturedAt),
+  );
+  const nextCapturedAt = new Date(anchorMs + 86_400_000);
+  successor.capturedAt = nextCapturedAt.toISOString();
+  successor.freshUntil = topologySnapshotFreshUntil(successor.capturedAt);
+  successor.snapshotId = `incheon-transit-station-info-${successor.capturedAt.slice(0, 10).replaceAll("-", "")}`;
   return successor;
 }
 
@@ -211,8 +219,11 @@ test("인천 공식 71 membership 편의시설을 facility·evidence 213건으�
   assert.equal(facilities.filter(({ lineId }) => lineId === LINE1).length, 99);
   assert.equal(facilities.filter(({ lineId }) => lineId === LINE2).length, 81);
   assert.equal(facilities.filter(({ lineId }) => lineId === LINE7).length, 33);
+  const expectedInstalledWheelchairLifts = accessibilitySnapshot.rows
+    .filter((row) => row.wheelchair_lift > 0).length;
+  assert.ok(expectedInstalledWheelchairLifts >= 1);
   assert.equal(facilities.filter(({ type, installationStatus }) =>
-    type === "WHEELCHAIR_LIFT" && installationStatus === "INSTALLED").length, 2);
+    type === "WHEELCHAIR_LIFT" && installationStatus === "INSTALLED").length, expectedInstalledWheelchairLifts);
   assert.ok(facilities.some(({ type, installationStatus }) =>
     type === "ESCALATOR" && installationStatus === "NOT_INSTALLED"));
   assert.ok(facilities.every(({ status, statusMeaning, provenanceKind, derivationKind, operationalStatus }) => (
@@ -235,7 +246,7 @@ test("인천 공식 71 membership 편의시설을 facility·evidence 213건으�
   assert.equal(pack.minimumTableRows.station_facility_evidence, pack.stationFacilityEvidence.length);
   assert.match(pack.id, /^nationwide-incheon-accessibility-[a-f0-9]{64}$/);
   assert.match(materializedIncheonAccessibilityPackContentHash(pack, pack.version), /^[a-f0-9]{64}$/);
-  const version = accessibilityAdmission.snapshotId.slice(SOURCE_ID.length + 1, SOURCE_ID.length + 9);
+  const version = accessibilitySnapshot.snapshotId.slice(SOURCE_ID.length + 1, SOURCE_ID.length + 9);
   assert.equal(pack.version, version);
   assert.deepEqual(fixture.manifest.activePack, { id: pack.id, version });
   assert.doesNotThrow(() => validateProductionIncheonAccessibilityFixture([pack], admission));
@@ -250,7 +261,7 @@ test("인천 공식 71 membership 편의시설을 facility·evidence 213건으�
 
 test("receipt-bound Incheon accessibility admits only an exact semantic topology successor", async () => {
   const values = await inputs({ materializeIncheon: false });
-  const topologySnapshot = receiptBoundTopologySuccessor(values.topologySnapshot);
+  const topologySnapshot = receiptBoundTopologySuccessor(values.topologySnapshot, values.accessibilitySnapshot);
   const inventory = rebindSuppliedTopologyInventory(values.inventory, topologySnapshot);
   const admit = ({ sourceInventory = inventory, snapshot = values.accessibilitySnapshot,
     snapshotBytes = values.accessibilityBytes, topology = topologySnapshot } = {}) =>
@@ -287,7 +298,7 @@ test("receipt-bound Incheon accessibility admits only an exact semantic topology
   const registeredAt = Date.parse(`${registeredDate.slice(0, 4)}-${registeredDate.slice(4, 6)}-${registeredDate.slice(6)}T00:00:00.000Z`);
   const olderCapturedAt = new Date(registeredAt - 24 * 60 * 60 * 1000);
   olderTopology.capturedAt = olderCapturedAt.toISOString();
-  olderTopology.freshUntil = new Date(olderCapturedAt.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  olderTopology.freshUntil = topologySnapshotFreshUntil(olderTopology.capturedAt);
   olderTopology.snapshotId = `incheon-transit-station-info-${olderTopology.capturedAt
     .slice(0, 10).replaceAll("-", "")}`;
   const olderInventory = rebindSuppliedTopologyInventory(values.inventory, olderTopology);
@@ -478,8 +489,14 @@ test("인천 accessibility materializer는 supplied current topology rename line
     lineage.contentSha256 = topologySnapshot.contentSha256;
   }
   const accessibilitySnapshotBytes = Buffer.from(`${JSON.stringify(accessibilitySnapshot, null, 2)}\n`);
-  inventory.sources.find(({ id }) => id === SOURCE_ID).registrationEvidence.snapshotFileSha256 =
+  const incheonRegistration = inventory.sources.find(({ id }) => id === SOURCE_ID).registrationEvidence;
+  incheonRegistration.snapshotFileSha256 =
     createHash("sha256").update(accessibilitySnapshotBytes).digest("hex");
+  incheonRegistration.capturedTopology = {
+    ...incheonRegistration.capturedTopology,
+    snapshotId: topologySnapshot.snapshotId,
+    contentSha256: topologySnapshot.contentSha256,
+  };
   const admitted = materializeIncheonAccessibility({
     baseFixture: incheonFixture,
     accessibilitySnapshot,
@@ -567,7 +584,7 @@ test("materialized SQLite와 provenance가 인천 accessibility_facilities 3건�
       [LINE2, LINE1, LINE7].sort(),
     );
     assert.ok(fieldRecords.every((record) => (
-      record.sourceSnapshotId === accessibilityAdmission.snapshotId
+      record.sourceSnapshotId === accessibilitySnapshot.snapshotId
         && record.evidenceHash === accessibilitySnapshot.rowsSha256
         && /^[a-f0-9]{64}$/.test(record.providerRecordHash)
         && record.derivationKind === "OFFICIAL"

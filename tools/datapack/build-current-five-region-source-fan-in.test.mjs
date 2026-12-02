@@ -880,3 +880,170 @@ test("#1289 the fan-in CLI records a carried-forward approval and refuses to wri
   assert.match(changed.result.stderr, /LICENSE_CHANGED/);
   await assert.rejects(stat(changed.output), { code: "ENOENT" });
 });
+
+const INCHEON_ACC_ID = "incheon-transit-accessibility";
+const INCHEON_APPROVED_ID = `${INCHEON_ACC_ID}-20260828T043356000Z`;
+const INCHEON_HEAD_ID = `${INCHEON_ACC_ID}-20260902T000000000Z`;
+const INCHEON_APPROVED_SNAPSHOT_RAW = "1".repeat(64);
+const INCHEON_APPROVED_OBJ_RAW = "2".repeat(64);
+const INCHEON_HEAD_SNAPSHOT_RAW = "3".repeat(64);
+const INCHEON_HEAD_OBJ_RAW = "4".repeat(64);
+const INCHEON_HEAD_CONTENT = "5".repeat(64);
+const INCHEON_APPROVAL_SCHEMA = "6".repeat(64);
+const INCHEON_NORMALIZED_SCHEMA = "7".repeat(64);
+const INCHEON_ADMIN_REVIEW = "8".repeat(64);
+const INCHEON_TERMS = "9".repeat(64);
+const INCHEON_HEAD_FILE_SHA = "b".repeat(64);
+const INCHEON_CLAIM_BINDINGS_SHA = "c".repeat(64);
+
+function incheonCarriedForwardFixture() {
+  const input = fixture();
+  const [template] = input.sourceSnapshots;
+  for (const row of input.tally.launchRequired.requirements) row.admittedSourceIds = [INCHEON_ACC_ID];
+  const approvedUri = `oci://namespace/bucket/source-raw/${INCHEON_ACC_ID}/20260828/${INCHEON_APPROVED_OBJ_RAW}.json`;
+  const headUri = `oci://namespace/bucket/source-raw/${INCHEON_ACC_ID}/20260902/${INCHEON_HEAD_OBJ_RAW}.json`;
+  input.sourceSnapshots = [
+    {
+      ...template,
+      sourceId: INCHEON_ACC_ID,
+      snapshotId: INCHEON_APPROVED_ID,
+      previousSnapshotId: null,
+      retrievedAt: "2026-08-28T04:33:56.000Z",
+      rowCount: 71,
+      coverageCount: 71,
+      rawSha256: INCHEON_APPROVED_OBJ_RAW,
+      rawObjectUri: approvedUri,
+      rawReceipt: {
+        snapshotRawSha256: INCHEON_APPROVED_SNAPSHOT_RAW,
+        snapshotFileSha256: "d".repeat(64),
+        rawObjectSha256: INCHEON_APPROVED_OBJ_RAW,
+      },
+      contentSha256: "a".repeat(64),
+      schemaFingerprint: INCHEON_NORMALIZED_SCHEMA,
+      claimBindingsSha256: INCHEON_CLAIM_BINDINGS_SHA,
+      adminReviewRecordHash: INCHEON_ADMIN_REVIEW,
+    },
+    {
+      ...template,
+      sourceId: INCHEON_ACC_ID,
+      snapshotId: INCHEON_HEAD_ID,
+      previousSnapshotId: INCHEON_APPROVED_ID,
+      retrievedAt: "2026-09-02T00:00:00.000Z",
+      rowCount: 71,
+      coverageCount: 71,
+      rawSha256: INCHEON_HEAD_OBJ_RAW,
+      rawObjectUri: headUri,
+      rawReceipt: {
+        snapshotRawSha256: INCHEON_HEAD_SNAPSHOT_RAW,
+        snapshotFileSha256: INCHEON_HEAD_FILE_SHA,
+        rawObjectSha256: INCHEON_HEAD_OBJ_RAW,
+      },
+      contentSha256: INCHEON_HEAD_CONTENT,
+      schemaFingerprint: INCHEON_NORMALIZED_SCHEMA,
+      claimBindingsSha256: INCHEON_CLAIM_BINDINGS_SHA,
+      adminReviewRecordHash: INCHEON_ADMIN_REVIEW,
+    },
+  ];
+  const source = input.inventory.sources[0];
+  source.id = INCHEON_ACC_ID;
+  source.capabilities = { facility: { productionUseAllowed: true } };
+  source.admissionEvidence = {
+    artifactKind: "source-admission-pipeline-evidence-summary",
+    issue: 622,
+    candidateId: INCHEON_ACC_ID,
+    sourceId: INCHEON_ACC_ID,
+    snapshotId: INCHEON_APPROVED_ID,
+    decision: "APPROVED",
+    approvedBy: "AquilaXk",
+    approvedAt: "2026-08-29T04:49:49.000Z",
+    rawSha256: INCHEON_APPROVED_SNAPSHOT_RAW,
+    schemaFingerprint: INCHEON_APPROVAL_SCHEMA,
+    adminReviewRecordHash: INCHEON_ADMIN_REVIEW,
+    licenseEvidenceHash: INCHEON_TERMS,
+  };
+  source.registrationEvidence = {
+    artifactKind: "source-registration-evidence",
+    sourceId: INCHEON_ACC_ID,
+    snapshotId: INCHEON_HEAD_ID,
+    capturedAt: "2026-09-02T00:00:00.000Z",
+    snapshotFileSha256: INCHEON_HEAD_FILE_SHA,
+    snapshotRawSha256: INCHEON_HEAD_SNAPSHOT_RAW,
+    rawObjectUri: headUri,
+    rawObjectSha256: INCHEON_HEAD_OBJ_RAW,
+    contentSha256: INCHEON_HEAD_CONTENT,
+    normalizedSchemaFingerprint: INCHEON_NORMALIZED_SCHEMA,
+    claimBindingsSha256: INCHEON_CLAIM_BINDINGS_SHA,
+    rowCount: 71,
+    coverageCount: 71,
+    adminReviewRecordHash: INCHEON_ADMIN_REVIEW,
+    registeredAt: "2026-09-02T00:01:00.000Z",
+  };
+  input.governancePolicy = {
+    sources: [{
+      sourceId: INCHEON_ACC_ID,
+      licenseReview: { status: "APPROVED", termsHash: INCHEON_TERMS, nextReviewAt: "2027-08-29T04:49:49.000Z" },
+    }],
+  };
+  return reserialized(input);
+}
+
+test("인천 접근성 후속 스냅샷은 registrationEvidence와 원장 계보·거버넌스 결속으로 승인을 이월하고 변조 시 fail closed한다", () => {
+  const input = incheonCarriedForwardFixture();
+  const [head] = buildCurrentFiveRegionSourceFanIn(input).selectedSources;
+  assert.equal(head.snapshotId, INCHEON_HEAD_ID);
+  assert.deepEqual(head.carriedAdmission, {
+    approvedSnapshotId: INCHEON_APPROVED_ID,
+    approvedRawSha256: INCHEON_APPROVED_SNAPSHOT_RAW,
+    schemaFingerprint: INCHEON_NORMALIZED_SCHEMA,
+    licenseEvidenceHash: INCHEON_TERMS,
+    chainLength: 2,
+  });
+  assert.deepEqual(head.admissionRecordSha256s, [{
+    kind: "admissionEvidence",
+    sha256: sha256(Buffer.from(canonicalCurrentFiveRegionSourceFanInJson(input.inventory.sources[0].admissionEvidence))),
+  }]);
+
+  const mutate = (fn) => {
+    const copy = incheonCarriedForwardFixture();
+    fn(copy);
+    return reserialized(copy);
+  };
+  const cases = [
+    ["registrationEvidence rawObjectSha256 불일치", (c) => { c.inventory.sources[0].registrationEvidence.rawObjectSha256 = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence snapshotFileSha256 불일치", (c) => { c.inventory.sources[0].registrationEvidence.snapshotFileSha256 = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence snapshotRawSha256 불일치", (c) => { c.inventory.sources[0].registrationEvidence.snapshotRawSha256 = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence contentSha256 불일치", (c) => { c.inventory.sources[0].registrationEvidence.contentSha256 = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence claimBindingsSha256 불일치", (c) => { c.inventory.sources[0].registrationEvidence.claimBindingsSha256 = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence rowCount 불일치", (c) => { c.inventory.sources[0].registrationEvidence.rowCount = 70; }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence coverageCount 불일치", (c) => { c.inventory.sources[0].registrationEvidence.coverageCount = 70; }, /HEAD_EVIDENCE_UNBOUND/],
+    ["registrationEvidence adminReviewRecordHash 불일치", (c) => { c.inventory.sources[0].registrationEvidence.adminReviewRecordHash = "0".repeat(64); }, /HEAD_EVIDENCE_UNBOUND/],
+    ["정규화 스키마 드리프트", (c) => { c.sourceSnapshots[1].schemaFingerprint = "0".repeat(64); c.inventory.sources[0].registrationEvidence.normalizedSchemaFingerprint = "0".repeat(64); }, /SCHEMA_CHANGED/],
+    ["최초 승인 원천 rawSha256 불일치", (c) => { c.inventory.sources[0].admissionEvidence.rawSha256 = "0".repeat(64); }, /APPROVED_RAW_MISMATCH/],
+    ["최초 승인 원천 rawSha256 누락", (c) => { delete c.inventory.sources[0].admissionEvidence.rawSha256; }, /APPROVED_RAW_MISMATCH/],
+    ["head adminReviewRecordHash 불일치", (c) => { c.sourceSnapshots[1].adminReviewRecordHash = "0".repeat(64); }, /ADMIN_REVIEW_MISMATCH/],
+    ["3-hop 중간 스냅샷 스키마 드리프트", (c) => {
+      const mid = structuredClone(c.sourceSnapshots[0]);
+      mid.snapshotId = `${INCHEON_ACC_ID}-20260901T000000000Z`;
+      mid.previousSnapshotId = INCHEON_APPROVED_ID;
+      mid.retrievedAt = "2026-09-01T00:00:00.000Z";
+      mid.schemaFingerprint = "0".repeat(64);
+      c.sourceSnapshots[1].previousSnapshotId = mid.snapshotId;
+      c.sourceSnapshots.splice(1, 0, mid);
+    }, /SCHEMA_CHANGED/],
+    ["3-hop 중간 스냅샷 adminReviewRecordHash 드리프트", (c) => {
+      const mid = structuredClone(c.sourceSnapshots[0]);
+      mid.snapshotId = `${INCHEON_ACC_ID}-20260901T000000000Z`;
+      mid.previousSnapshotId = INCHEON_APPROVED_ID;
+      mid.retrievedAt = "2026-09-01T00:00:00.000Z";
+      mid.adminReviewRecordHash = "0".repeat(64);
+      c.sourceSnapshots[1].previousSnapshotId = mid.snapshotId;
+      c.sourceSnapshots.splice(1, 0, mid);
+    }, /ADMIN_REVIEW_MISMATCH/],
+    ["약관 해시 변경", (c) => { c.governancePolicy.sources[0].licenseReview.termsHash = "0".repeat(64); }, /LICENSE_CHANGED/],
+    ["약관 재검토 기한 만료", (c) => { c.governancePolicy.sources[0].licenseReview.nextReviewAt = EVALUATED_AT; }, /REVIEW_EXPIRED/],
+    ["registrationEvidence 누락", (c) => { delete c.inventory.sources[0].registrationEvidence; }, /admission snapshot mismatch/],
+  ];
+  for (const [label, fn, pattern] of cases) {
+    assert.throws(() => buildCurrentFiveRegionSourceFanIn(mutate(fn)), pattern, label);
+  }
+});

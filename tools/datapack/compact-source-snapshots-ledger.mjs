@@ -51,6 +51,9 @@ export function compactSourceSnapshotsLedger(snapshots, {
     if (entry.previousSnapshotId == null || entry.rootSupersession != null) {
       protectedIds.add(entry.snapshotId);
     }
+    if (typeof entry.rootSupersession?.supersededHeadSnapshotId === "string") {
+      protectedIds.add(entry.rootSupersession.supersededHeadSnapshotId);
+    }
   }
 
   const compactFieldSet = new Set(compactFields);

@@ -1,0 +1,125 @@
+name: Source Snapshots Ledger Compaction
+
+on:
+  schedule:
+    # Weekly maintenance: Sunday 04:19 UTC (13:19 KST)
+    - cron: "19 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check compaction savings without writing or pushing"
+        required: false
+        type: boolean
+        default: false
+      keep_recent:
+        description: "Number of most recent snapshots per source preserved byte-for-byte"
+        required: false
+        type: string
+        default: "3"
+
+permissions: {}
+
+concurrency:
+  group: source-snapshots-ledger-compaction-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compact:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24.19.0"
+      - name: Check ledger compaction eligibility
+        id: check
+        env:
+          KEEP_RECENT: ${{ inputs.keep_recent || '3' }}
+        run: |
+          set -euo pipefail
+          [[ "${KEEP_RECENT}" =~ ^[1-9][0-9]*$ ]] || { echo "keep_recent must be a positive integer" >&2; exit 1; }
+          mkdir -p "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}"
+          {
+            printf 'COMPACTION_MAIN_SHA=%s\n' "$(git rev-parse HEAD)"
+            printf 'COMPACTION_ARCHIVE=%s\n' "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}/source-snapshots-compacted-archive.jsonl.gz"
+            printf 'COMPACTION_STATS=%s\n' "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}/stats.json"
+            printf 'COMPACTION_GATE_OUTPUT=%s\n' "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}/ledger-gate.json"
+          } >> "${GITHUB_ENV}"
+          stats="$(node tools/datapack/compact-source-snapshots-ledger.mjs \
+            --ledger tools/datapack/release/source-snapshots.json \
+            --candidate tools/datapack/release/candidate-build-spec.json \
+            --keep-recent "${KEEP_RECENT}" \
+            --check)"
+          printf '%s\n' "${stats}" | tee "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}/stats.json"
+          compacted_entries="$(node --input-type=module -e 'const s = JSON.parse(process.argv[1]); process.stdout.write(String(s.compactedEntries));' "${stats}")"
+          printf 'compacted_entries=%s\n' "${compacted_entries}" >> "${GITHUB_OUTPUT}"
+      - name: Compact ledger and verify lineage and contracts
+        if: ${{ steps.check.outputs.compacted_entries != '0' && inputs.dry_run != true }}
+        env:
+          KEEP_RECENT: ${{ inputs.keep_recent || '3' }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "${COMPACTION_MAIN_SHA}" ]] || { echo "Ledger compaction must stay on its source main" >&2; exit 1; }
+          node tools/datapack/compact-source-snapshots-ledger.mjs \
+            --ledger tools/datapack/release/source-snapshots.json \
+            --candidate tools/datapack/release/candidate-build-spec.json \
+            --keep-recent "${KEEP_RECENT}" \
+            --output tools/datapack/release/source-snapshots.json \
+            --archive "${COMPACTION_ARCHIVE}"
+          recheck="$(node tools/datapack/compact-source-snapshots-ledger.mjs \
+            --ledger tools/datapack/release/source-snapshots.json \
+            --candidate tools/datapack/release/candidate-build-spec.json \
+            --keep-recent "${KEEP_RECENT}" \
+            --check)"
+          remaining="$(node --input-type=module -e 'const s = JSON.parse(process.argv[1]); process.stdout.write(String(s.compactedEntries));' "${recheck}")"
+          [[ "${remaining}" == "0" ]] || { echo "Ledger compaction did not reach idempotent fixed point (remaining=${remaining})" >&2; exit 1; }
+          node tools/datapack/validate-source-inventory.mjs \
+            --inventory tools/datapack/source-inventory.json \
+            --scope release/product-gates/production-datapack-scope.json \
+            --governance-policy tools/datapack/source-governance-policy.json \
+            --freshness-policy release/product-gates/datapack-freshness-sla.json
+          node tools/ci/source-ledger-gate.mjs \
+            --base-sha "${COMPACTION_MAIN_SHA}" \
+            --ledger tools/datapack/release/source-snapshots.json \
+            --output "${COMPACTION_GATE_OUTPUT}"
+          node --test \
+            tools/datapack/compact-source-snapshots-ledger.test.mjs \
+            tools/datapack/source-snapshot-policy.test.mjs
+      - name: Upload compaction archive and stats
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: source-snapshots-ledger-compaction-${{ github.run_id }}
+          path: ${{ runner.temp }}/ledger-compaction/${{ github.run_id }}
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Commit and push compacted ledger
+        if: ${{ steps.check.outputs.compacted_entries != '0' && inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "${COMPACTION_MAIN_SHA}" ]] || { echo "Ledger compaction commit must stay on its source main" >&2; exit 1; }
+          [[ -z "$(git ls-files --others --exclude-standard)" ]] || { echo "Ledger compaction produced unexpected untracked files" >&2; exit 1; }
+          git add -- tools/datapack/release/source-snapshots.json
+          [[ -z "$(git diff --name-only)" ]] || { echo "Ledger compaction modified an unallowed tracked path" >&2; exit 1; }
+          changed="$(git diff --cached --name-only --diff-filter=ACMR)"
+          deleted="$(git diff --cached --name-only --diff-filter=D)"
+          [[ -z "${deleted}" ]] || { echo "Ledger compaction removed a tracked file" >&2; exit 1; }
+          [[ "${changed}" == "tools/datapack/release/source-snapshots.json" ]] || { echo "Ledger compaction changed an unsupported path: ${changed}" >&2; exit 1; }
+          git diff --cached --quiet && exit 1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Compact historical source snapshots ledger payloads"
+          gh auth setup-git
+          git fetch --no-tags origin main
+          [[ "$(git rev-parse origin/main)" == "${COMPACTION_MAIN_SHA}" ]] || { echo "Ledger compaction target main changed before push" >&2; exit 1; }
+          git push origin HEAD:main

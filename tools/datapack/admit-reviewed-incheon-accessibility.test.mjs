@@ -19,6 +19,7 @@ function sealedProductionSource(source, snapshot, topologySnapshot) {
   const productionSource = structuredClone(source);
   productionSource.requiredForProductionPack = false;
   productionSource.observedDataUpdatedAt = "2026-07-24";
+  productionSource.retrievedAt = "2026-08-28";
   productionSource.accessibilityAdmissionEvidence = {
     issue: 2492,
     materializer: "tools/datapack/materialize-incheon-accessibility.mjs",

@@ -4,7 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { deriveFreshnessExpiresAt } from "./freshness-policy.mjs";
-import { carriedAdmissionGovernanceViolation, carriedAdmissionLineage } from "./lib/carried-admission.mjs";
+import {
+  INCHEON_ACCESSIBILITY_SOURCE_ID,
+  carriedAdmissionGovernanceViolation,
+  carriedAdmissionLineage,
+} from "./lib/carried-admission.mjs";
 import { sha256 } from "../lib/hash.mjs";
 
 export const CURRENT_FIVE_REGION_SOURCE_FAN_IN_PATH =
@@ -181,11 +185,37 @@ function carriedGovernanceViolation({ governance, sourceId, licenseEvidenceHash,
   return carriedAdmissionGovernanceViolation({ licenseEvidenceHash, governanceEntry: entries[0], evaluatedAt });
 }
 
+function boundCarriedHeadEvidence({ source, sourceId, snapshot, matching, approved }) {
+  if (sourceId === INCHEON_ACCESSIBILITY_SOURCE_ID) {
+    const reg = source.registrationEvidence;
+    if (!reg || typeof reg !== "object" || Array.isArray(reg)) return undefined;
+    const bound = reg.sourceId === sourceId
+      && reg.snapshotId === snapshot.snapshotId
+      && reg.rawObjectSha256 === snapshot.rawSha256
+      && reg.rawObjectUri === snapshot.rawObjectUri
+      && SHA256.test(reg.snapshotFileSha256 ?? "")
+      && reg.snapshotFileSha256 === snapshot.rawReceipt?.snapshotFileSha256
+      && SHA256.test(reg.snapshotRawSha256 ?? "")
+      && reg.snapshotRawSha256 === snapshot.rawReceipt?.snapshotRawSha256
+      && reg.contentSha256 === snapshot.contentSha256
+      && reg.normalizedSchemaFingerprint === snapshot.schemaFingerprint
+      && SHA256.test(reg.claimBindingsSha256 ?? "")
+      && reg.claimBindingsSha256 === snapshot.claimBindingsSha256
+      && Number.isSafeInteger(reg.rowCount) && reg.rowCount === snapshot.rowCount
+      && Number.isSafeInteger(reg.coverageCount) && reg.coverageCount === snapshot.coverageCount
+      && reg.adminReviewRecordHash === approved.adminReviewRecordHash
+      && snapshot.adminReviewRecordHash === approved.adminReviewRecordHash
+      && reg.capturedAt === snapshot.retrievedAt;
+    return bound ? ["registrationEvidence", reg] : undefined;
+  }
+  return matching.find(([kind, evidence]) =>
+    kind === "scheduleAdmissionEvidence" && evidence.rawSha256 === snapshot.rawSha256);
+}
+
 function carriedForwardApproval({ source, sourceId, snapshot, matching, ledger, governance, evaluatedAt }) {
   const approved = source.admissionEvidence;
   if (approved?.decision !== "APPROVED" || approved.snapshotId === snapshot.snapshotId) return null;
-  const headEvidence = matching.find(([kind, evidence]) =>
-    kind === "scheduleAdmissionEvidence" && evidence.rawSha256 === snapshot.rawSha256);
+  const headEvidence = boundCarriedHeadEvidence({ source, sourceId, snapshot, matching, approved });
   const { chainLength, violation: lineageViolation } = carriedAdmissionLineage({
     sourceId, approved, ledger, head: snapshot, schemaFingerprint: snapshot.schemaFingerprint,
   });
@@ -201,7 +231,7 @@ function carriedForwardApproval({ source, sourceId, snapshot, matching, ledger, 
     carriedAdmission: {
       approvedSnapshotId: approved.snapshotId,
       approvedRawSha256: approved.rawSha256,
-      schemaFingerprint: approved.schemaFingerprint,
+      schemaFingerprint: snapshot.schemaFingerprint,
       licenseEvidenceHash: approved.licenseEvidenceHash,
       chainLength,
     },
@@ -218,7 +248,12 @@ function headAdmissionEvidence(source, sourceId, snapshot, evaluatedAt, { ledger
   const matching = admittedEvidence(source).filter(([, evidence]) =>
     evidence.snapshotId === snapshot.snapshotId
     && (evidence.sourceId === undefined || evidence.sourceId === sourceId));
-  if (matching.length === 0) throw new Error(`admission snapshot mismatch for ${sourceId}`);
+  const hasRegistrationCarryCandidate = sourceId === INCHEON_ACCESSIBILITY_SOURCE_ID
+    && source.registrationEvidence?.snapshotId === snapshot.snapshotId
+    && source.registrationEvidence?.sourceId === sourceId;
+  if (matching.length === 0 && !hasRegistrationCarryCandidate) {
+    throw new Error(`admission snapshot mismatch for ${sourceId}`);
+  }
 
   const isNativeCandidate = (kind, evidence) =>
     (NATIVE_ADMISSION_KINDS.includes(kind) && typeof evidence?.materializer === "string")

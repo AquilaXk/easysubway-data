@@ -46,6 +46,94 @@ import { buildSnapshotDiff } from "./source-snapshot-policy.mjs";
 import { currentTopologyAdmissionClock } from "./test-fixtures/current-topology-admission-clock.mjs";
 import { capitalRouteTopologySnapshotIdMatchesCapturedAt, capitalRouteTopologySnapshotVersion, isCapitalRouteTopologySnapshotId } from "./lib/capital-route-topology-snapshot-id.mjs";
 import { RETIRED_KRIC_MOVEMENT_SOURCE_IDS } from "./lib/retired-sources.mjs";
+import { topologySnapshotFreshUntil } from "./lib/topology-freshness-cutover.mjs";
+
+function alignActiveTopologyRefreshInputs({
+  currentTopology,
+  currentTopologyBytes,
+  currentTopologyPath,
+  currentIncheonTopology,
+  currentIncheonTopologyBytes,
+  currentIncheonTopologyPath,
+  currentIncheonAccessibility,
+  currentIncheonTimetables,
+  currentIncheonTimetableBytes,
+  currentIncheonTimetablePaths,
+}) {
+  const activeAtMs = Math.max(
+    Date.parse(currentTopology.capturedAt),
+    Date.parse(currentIncheonTopology.capturedAt),
+    Date.parse(currentIncheonAccessibility.capturedAt),
+    Date.parse(currentIncheonTimetables[1].capturedAt),
+    Date.parse(currentIncheonTimetables[2].capturedAt),
+  );
+  const activeAt = new Date(activeAtMs);
+  const activeIso = activeAt.toISOString();
+  const activeUtcDate = activeIso.slice(0, 10).replaceAll("-", "");
+  let nextTopology = currentTopology;
+  let nextTopologyBytes = currentTopologyBytes;
+  let nextTopologyPath = currentTopologyPath;
+  if (Date.parse(currentTopology.freshUntil) <= activeAtMs) {
+    nextTopology = structuredClone(currentTopology);
+    nextTopology.capturedAt = activeIso;
+    nextTopology.freshUntil = topologySnapshotFreshUntil(activeIso);
+    nextTopologyBytes = Buffer.from(`${JSON.stringify(nextTopology)}\n`);
+    nextTopologyPath = `tools/datapack/sources/capital-route-topology-${activeUtcDate}.json`;
+  }
+  let nextIncheonTopology = currentIncheonTopology;
+  let nextIncheonTopologyBytes = currentIncheonTopologyBytes;
+  let nextIncheonTopologyPath = currentIncheonTopologyPath;
+  const incheonTopologyExpired = Date.parse(currentIncheonTopology.freshUntil) <= activeAtMs;
+  if (incheonTopologyExpired) {
+    nextIncheonTopology = structuredClone(currentIncheonTopology);
+    nextIncheonTopology.capturedAt = activeIso;
+    nextIncheonTopology.freshUntil = topologySnapshotFreshUntil(activeIso);
+    nextIncheonTopologyBytes = Buffer.from(`${JSON.stringify(nextIncheonTopology)}\n`);
+    nextIncheonTopologyPath = `tools/datapack/sources/incheon-transit-station-info-${activeUtcDate}.json`;
+  }
+  const activeIncheonTopologyId = `incheon-transit-station-info-${nextIncheonTopology.capturedAt.slice(0, 10).replaceAll("-", "")}`;
+  let nextTimetables = currentIncheonTimetables;
+  let nextTimetableBytes = currentIncheonTimetableBytes;
+  let nextTimetablePaths = currentIncheonTimetablePaths;
+  const timetablesExpired = Object.values(currentIncheonTimetables)
+    .some(({ freshUntil }) => Date.parse(freshUntil) <= activeAtMs);
+  if (incheonTopologyExpired || timetablesExpired) {
+    const seoulParts = Object.fromEntries(new Intl.DateTimeFormat("en", {
+      timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(activeAt).map(({ type, value }) => [type, value]));
+    const seoulDate = `${seoulParts.year}${seoulParts.month}${seoulParts.day}`;
+    nextTimetables = {};
+    nextTimetableBytes = {};
+    nextTimetablePaths = {};
+    for (const lineNumber of [1, 2]) {
+      const nextTimetable = structuredClone(currentIncheonTimetables[lineNumber]);
+      nextTimetable.capturedAt = activeIso;
+      nextTimetable.freshUntil = new Date(activeAtMs + 86_400_000).toISOString();
+      nextTimetable.topologySnapshotId = activeIncheonTopologyId;
+      if (Array.isArray(nextTimetable.topologyLineages)) {
+        nextTimetable.topologyLineages = nextTimetable.topologyLineages.map((lineage) => ({
+          ...lineage,
+          snapshotId: activeIncheonTopologyId,
+        }));
+      }
+      nextTimetables[lineNumber] = nextTimetable;
+      nextTimetableBytes[lineNumber] = Buffer.from(`${JSON.stringify(nextTimetable)}\n`);
+      nextTimetablePaths[lineNumber] = `tools/datapack/sources/incheon-line${lineNumber}-train-timetable-${seoulDate}.json`;
+    }
+  }
+  return {
+    currentTopology: nextTopology,
+    currentTopologyBytes: nextTopologyBytes,
+    currentTopologyPath: nextTopologyPath,
+    currentIncheonTopology: nextIncheonTopology,
+    currentIncheonTopologyBytes: nextIncheonTopologyBytes,
+    currentIncheonTopologyPath: nextIncheonTopologyPath,
+    currentIncheonTimetables: nextTimetables,
+    currentIncheonTimetableBytes: nextTimetableBytes,
+    currentIncheonTimetablePaths: nextTimetablePaths,
+    buildNow: new Date(activeAtMs + 1).toISOString(),
+  };
+}
 
 const execFileAsync = promisify(execFile);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -1588,38 +1676,62 @@ test("topology-only refresh projects fresh Incheon inputs without relabelling pr
     readFile(path.join(root, "tools/datapack/nationwide-coverage-targets.json")),
   ]);
   const { topology: baselineTopology, bytes: baselineTopologyBytes } = await historicalCandidateCapitalTopology(baseSpec);
-  const { relativePath: currentTopologyPath, bytes: currentTopologyBytes, topology: currentTopology } =
+  const { relativePath: currentTopologyPathRaw, bytes: currentTopologyBytesRaw, topology: currentTopologyRaw } =
     await currentCapitalTopology(sourceInventory);
-  const topologySnapshotId = path.basename(currentTopologyPath, ".json");
-  assert.equal(currentTopology.lines.length, 22);
-  assert.equal(currentTopology.lines.reduce((count, line) => count + line.edgeCount, 0), 1_438);
-  assert.equal(currentTopology.lines.some(({ lineId }) => lineId === "line-42b5805f3b5a"), false);
-  assert.equal(currentTopology.lines.some(({ lineId }) => lineId === "line-98718184f016"), false);
+  assert.equal(currentTopologyRaw.lines.length, 22);
+  assert.equal(currentTopologyRaw.lines.reduce((count, line) => count + line.edgeCount, 0), 1_438);
+  assert.equal(currentTopologyRaw.lines.some(({ lineId }) => lineId === "line-42b5805f3b5a"), false);
+  assert.equal(currentTopologyRaw.lines.some(({ lineId }) => lineId === "line-98718184f016"), false);
   const incheonTopologySource = sourceInventory.sources
     .find(({ id }) => id === "incheon-transit-station-info");
   assert.ok(incheonTopologySource?.topologyAdmissionEvidence?.snapshotPath);
-  const currentIncheonTopologyPath = incheonTopologySource.topologyAdmissionEvidence.snapshotPath;
+  const currentIncheonTopologyPathRaw = incheonTopologySource.topologyAdmissionEvidence.snapshotPath;
   const currentIncheonAccessibilityPath = `tools/datapack/sources/${sourceInventory.sources
     .find(({ id }) => id === "incheon-transit-accessibility").registrationEvidence.snapshotId}.json`;
   const incheonTimetableSource = (lineNumber) => sourceInventory.sources
     .find(({ id }) => id === `incheon-line${lineNumber}-train-timetable`);
-  const currentIncheonTimetablePaths = {
+  const currentIncheonTimetablePathsRaw = {
     1: incheonTimetableSource(1)?.scheduleAdmissionEvidence?.snapshotPath,
     2: incheonTimetableSource(2)?.scheduleAdmissionEvidence?.snapshotPath,
   };
-  assert.ok(currentIncheonTimetablePaths[1]);
-  assert.ok(currentIncheonTimetablePaths[2]);
-  const [currentIncheonTopologyBytes, currentIncheonAccessibilityBytes,
+  assert.ok(currentIncheonTimetablePathsRaw[1]);
+  assert.ok(currentIncheonTimetablePathsRaw[2]);
+  const [currentIncheonTopologyBytesRaw, currentIncheonAccessibilityBytes,
     line1TimetableBytes, line2TimetableBytes] = await Promise.all([
-    readFile(path.join(root, currentIncheonTopologyPath)),
+    readFile(path.join(root, currentIncheonTopologyPathRaw)),
     readFile(path.join(root, currentIncheonAccessibilityPath)),
-    readFile(path.join(root, currentIncheonTimetablePaths[1])),
-    readFile(path.join(root, currentIncheonTimetablePaths[2])),
+    readFile(path.join(root, currentIncheonTimetablePathsRaw[1])),
+    readFile(path.join(root, currentIncheonTimetablePathsRaw[2])),
   ]);
-  const currentIncheonTopology = JSON.parse(currentIncheonTopologyBytes);
+  const currentIncheonTopologyRaw = JSON.parse(currentIncheonTopologyBytesRaw);
   const currentIncheonAccessibility = JSON.parse(currentIncheonAccessibilityBytes);
-  const currentIncheonTimetables = { 1: JSON.parse(line1TimetableBytes), 2: JSON.parse(line2TimetableBytes) };
-  const currentIncheonTimetableBytes = { 1: line1TimetableBytes, 2: line2TimetableBytes };
+  const currentIncheonTimetablesRaw = { 1: JSON.parse(line1TimetableBytes), 2: JSON.parse(line2TimetableBytes) };
+  const currentIncheonTimetableBytesRaw = { 1: line1TimetableBytes, 2: line2TimetableBytes };
+  const aligned = alignActiveTopologyRefreshInputs({
+    currentTopology: currentTopologyRaw,
+    currentTopologyBytes: currentTopologyBytesRaw,
+    currentTopologyPath: currentTopologyPathRaw,
+    currentIncheonTopology: currentIncheonTopologyRaw,
+    currentIncheonTopologyBytes: currentIncheonTopologyBytesRaw,
+    currentIncheonTopologyPath: currentIncheonTopologyPathRaw,
+    currentIncheonAccessibility,
+    currentIncheonTimetables: currentIncheonTimetablesRaw,
+    currentIncheonTimetableBytes: currentIncheonTimetableBytesRaw,
+    currentIncheonTimetablePaths: currentIncheonTimetablePathsRaw,
+  });
+  const {
+    currentTopology,
+    currentTopologyBytes,
+    currentTopologyPath,
+    currentIncheonTopology,
+    currentIncheonTopologyBytes,
+    currentIncheonTopologyPath,
+    currentIncheonTimetables,
+    currentIncheonTimetableBytes,
+    currentIncheonTimetablePaths,
+    buildNow,
+  } = aligned;
+  const topologySnapshotId = path.basename(currentTopologyPath, ".json");
   assert.equal(currentIncheonTopology.topologyLineIds.length, 2);
   assert.equal(currentIncheonTopology.edgeCount, 116);
   const incheonSnapshotDate = currentIncheonTopology.capturedAt.slice(0, 10).replaceAll("-", "");
@@ -1628,13 +1740,6 @@ test("topology-only refresh projects fresh Incheon inputs without relabelling pr
   assert.equal(path.basename(currentIncheonTopologyPath, ".json").slice(-8), incheonSnapshotDate);
   const currentItxTopologyEvidencePath = baseSpec.itxTopologyEvidencePath;
   const currentItxTopologyEvidenceBytes = await readFile(path.join(root, currentItxTopologyEvidencePath));
-  const buildNow = new Date(Math.max(
-    Date.parse(currentTopology.capturedAt),
-    Date.parse(currentIncheonTopology.capturedAt),
-    Date.parse(currentIncheonAccessibility.capturedAt),
-    Date.parse(currentIncheonTimetables[1].capturedAt),
-    Date.parse(currentIncheonTimetables[2].capturedAt),
-  ) + 1).toISOString();
   const layoutTopologySnapshotBytesById = await collectLayoutTopologySnapshotBytes(sourceInventory);
   const snapshotBytesByPath = await collectPositionSnapshotBytes(sourceInventory);
   const result = buildCurrentTopologyRefreshPrimaryOutputs({
@@ -1901,7 +2006,10 @@ test("topology-only refresh projects fresh Incheon inputs without relabelling pr
   const projectedSourcesById = new Map(projectedIncheonCapital.sourceInventory.map((source) => [source.id, source]));
   const capitalSourcesById = new Map(capital.sourceInventory.map((source) => [source.id, source]));
   assert.ok([...promotedSourceIds].every((id) => capitalSourcesById.has(id)));
-  assert.deepEqual(capital.sourceInventory.slice(0, previousCapital.sourceInventory.length), expectedPreviousRows);
+  const expectedCapitalSourceInventory = expectedPreviousRows.map((row) => (
+    promotedSourceIds.has(row.id) ? projectedSourcesById.get(row.id) : row
+  ));
+  assert.deepEqual(capital.sourceInventory.slice(0, previousCapital.sourceInventory.length), expectedCapitalSourceInventory);
   const appendedSources = capital.sourceInventory.slice(previousCapital.sourceInventory.length);
   assert.deepEqual(appendedSources, []);
   for (const sourceId of promotedSourceIds) {
@@ -2149,7 +2257,7 @@ test("topology-only refresh projects fresh Incheon inputs without relabelling pr
   immutableDriftInventory.sources.find(({ id }) => id === "incheon-transit-accessibility").owner = "drift";
   assert.throws(() => refreshWithBoundaryAccessibility({ inventory: immutableDriftInventory }),
     /successor immutable metadata drifted: incheon-transit-accessibility/);
-  const partialOldProvenance = structuredClone(canonical);
+  const partialOldProvenance = structuredClone(boundaryResult.canonical);
   partialOldProvenance.packs.find(({ id }) => id === "capital")
     .stationFacilityEvidence.find(({ sourceId }) => sourceId === "incheon-transit-accessibility")
     .sourceSnapshotId = "incheon-transit-accessibility-20260827";
@@ -2185,10 +2293,14 @@ test("topology-only refresh projects fresh Incheon inputs without relabelling pr
   });
   const registeredReplayCanonical = structuredClone(result.canonical);
   const registeredReplayCapital = registeredReplayCanonical.packs.find(({ id }) => id === "capital");
+  const registeredReplayDatePrefix = currentIncheonAccessibility.snapshotId.slice(
+    "incheon-transit-accessibility-".length,
+    "incheon-transit-accessibility-".length + 8,
+  );
   for (const property of ["facilities", "stationFacilityEvidence"]) {
     for (const row of registeredReplayCapital[property]) {
       if (row.sourceId === "incheon-transit-accessibility") {
-        row.sourceSnapshotId = "incheon-transit-accessibility-20260828";
+        row.sourceSnapshotId = `incheon-transit-accessibility-${registeredReplayDatePrefix}`;
       }
     }
   }
@@ -2257,31 +2369,36 @@ test("topology source admission은 후보 spec 없이 inventory·reviewed·canon
     readFile(path.join(root, "tools/datapack/nationwide-coverage-targets.json")),
   ]);
   const { topology: baselineTopology, bytes: baselineTopologyBytes } = await historicalCandidateCapitalTopology(baseSpec);
-  const { relativePath: currentTopologyPath } = await currentCapitalTopology(sourceInventory);
+  const { relativePath: currentTopologyPathRaw } = await currentCapitalTopology(sourceInventory);
   const incheonSource = (id) => sourceInventory.sources.find((source) => source.id === id);
-  const currentIncheonTopologyPath = incheonSource("incheon-transit-station-info").topologyAdmissionEvidence.snapshotPath;
+  const currentIncheonTopologyPathRaw = incheonSource("incheon-transit-station-info").topologyAdmissionEvidence.snapshotPath;
   const currentIncheonAccessibilityPath = `tools/datapack/sources/${incheonSource("incheon-transit-accessibility").registrationEvidence.snapshotId}.json`;
-  const currentIncheonTimetablePaths = {
+  const currentIncheonTimetablePathsRaw = {
     1: incheonSource("incheon-line1-train-timetable").scheduleAdmissionEvidence.snapshotPath,
     2: incheonSource("incheon-line2-train-timetable").scheduleAdmissionEvidence.snapshotPath,
   };
-  const [currentTopologyBytes, currentIncheonTopologyBytes, currentIncheonAccessibilityBytes, line1Bytes, line2Bytes] = await Promise.all([
-    currentTopologyPath, currentIncheonTopologyPath, currentIncheonAccessibilityPath,
-    currentIncheonTimetablePaths[1], currentIncheonTimetablePaths[2],
+  const [currentTopologyBytesRaw, currentIncheonTopologyBytesRaw, currentIncheonAccessibilityBytes, line1Bytes, line2Bytes] = await Promise.all([
+    currentTopologyPathRaw, currentIncheonTopologyPathRaw, currentIncheonAccessibilityPath,
+    currentIncheonTimetablePathsRaw[1], currentIncheonTimetablePathsRaw[2],
   ].map((relative) => readFile(path.join(root, relative))));
-  const currentTopology = JSON.parse(currentTopologyBytes);
-  const currentIncheonTopology = JSON.parse(currentIncheonTopologyBytes);
   const currentIncheonAccessibility = JSON.parse(currentIncheonAccessibilityBytes);
-  const currentIncheonTimetables = { 1: JSON.parse(line1Bytes), 2: JSON.parse(line2Bytes) };
-  const buildNow = new Date(Math.max(...[currentTopology, currentIncheonTopology, currentIncheonAccessibility,
-    currentIncheonTimetables[1], currentIncheonTimetables[2]].map(({ capturedAt }) => Date.parse(capturedAt))) + 1).toISOString();
+  const aligned = alignActiveTopologyRefreshInputs({
+    currentTopology: JSON.parse(currentTopologyBytesRaw),
+    currentTopologyBytes: currentTopologyBytesRaw,
+    currentTopologyPath: currentTopologyPathRaw,
+    currentIncheonTopology: JSON.parse(currentIncheonTopologyBytesRaw),
+    currentIncheonTopologyBytes: currentIncheonTopologyBytesRaw,
+    currentIncheonTopologyPath: currentIncheonTopologyPathRaw,
+    currentIncheonAccessibility,
+    currentIncheonTimetables: { 1: JSON.parse(line1Bytes), 2: JSON.parse(line2Bytes) },
+    currentIncheonTimetableBytes: { 1: line1Bytes, 2: line2Bytes },
+    currentIncheonTimetablePaths: currentIncheonTimetablePathsRaw,
+  });
   const common = {
     baseSpec, builderGitSha: "a".repeat(40), sourceInventory,
-    currentTopology, currentTopologyBytes, currentTopologyPath,
-    currentIncheonTopology, currentIncheonTopologyBytes, currentIncheonTopologyPath,
+    ...aligned,
     currentIncheonAccessibility, currentIncheonAccessibilityBytes, currentIncheonAccessibilityPath,
-    currentIncheonTimetables, currentIncheonTimetableBytes: { 1: line1Bytes, 2: line2Bytes }, currentIncheonTimetablePaths,
-    baselineTopology, baselineTopologyBytes, canonical, productionInput, productionScopePolicyBytes, buildNow,
+    baselineTopology, baselineTopologyBytes, canonical, productionInput, productionScopePolicyBytes,
     snapshotBytesByPath: await collectPositionSnapshotBytes(sourceInventory),
     layoutTopologySnapshotBytesById: await collectLayoutTopologySnapshotBytes(sourceInventory),
   };
@@ -2302,6 +2419,39 @@ test("topology source admission은 후보 spec 없이 inventory·reviewed·canon
   for (const key of ["sourceInventoryBytes", "reviewedPackBytes", "canonicalBytes", "topologyReverificationBytes"]) {
     assert.deepEqual(admission[key], primary[key], key);
   }
+  // 인천 접근성 후속 교체는 밀리초 UTC 스냅샷 ID(YYYYMMDDTHHMMSSmmmZ) 일치만 허용하고 변조·비정규 시각은 fail closed한다.
+  const priorUtc = "2026-08-28T04:33:56.000Z";
+  const priorSnapshotId = "incheon-transit-accessibility-20260828T043356000Z";
+  const makePriorIncheonCanonical = (updatedAt, rowSnapshotId) => {
+    const mutated = structuredClone(canonical);
+    const capitalPack = mutated.packs.find(({ id }) => id === "capital");
+    const accSource = capitalPack.sourceInventory.find(({ id }) => id === "incheon-transit-accessibility");
+    accSource.updatedAt = updatedAt;
+    for (const row of [...capitalPack.facilities, ...capitalPack.stationFacilityEvidence]) {
+      if (row.sourceId === "incheon-transit-accessibility") row.sourceSnapshotId = rowSnapshotId;
+    }
+    return mutated;
+  };
+  assert.doesNotThrow(() => buildCurrentTopologySourceAdmissionOutputs({
+    ...common,
+    canonical: makePriorIncheonCanonical(priorUtc, priorSnapshotId),
+  }));
+  assert.throws(() => buildCurrentTopologySourceAdmissionOutputs({
+    ...common,
+    canonical: makePriorIncheonCanonical(priorUtc, "incheon-transit-accessibility-20260828"),
+  }), /Incheon canonical old successor snapshot is not exact: incheon-transit-accessibility/);
+  assert.throws(() => buildCurrentTopologySourceAdmissionOutputs({
+    ...common,
+    canonical: makePriorIncheonCanonical("2026-08-28T04:33:56Z", priorSnapshotId),
+  }), /Incheon canonical old successor snapshot is not exact: incheon-transit-accessibility/);
+  assert.throws(() => buildCurrentTopologySourceAdmissionOutputs({
+    ...common,
+    canonical: makePriorIncheonCanonical("2026-99-99T99:99:99.999Z", "incheon-transit-accessibility-20269999T999999999Z"),
+  }), /Incheon canonical successor immutable metadata drifted: incheon-transit-accessibility/);
+  assert.throws(() => buildCurrentTopologySourceAdmissionOutputs({
+    ...common,
+    canonical: makePriorIncheonCanonical("2026-02-30T00:00:00.000Z", "incheon-transit-accessibility-20260230T000000000Z"),
+  }), /Incheon canonical old successor snapshot is not exact: incheon-transit-accessibility/);
   assert.deepEqual(parseCurrentTopologySourceAdmissionArgs([
     "--capital-topology", "tools/datapack/sources/capital-route-topology-20260930.json",
     "--incheon-topology", "tools/datapack/sources/incheon-transit-station-info-20260930.json",

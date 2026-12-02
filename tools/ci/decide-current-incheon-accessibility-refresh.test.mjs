@@ -46,14 +46,36 @@ test("인천 접근성 refresh 판정 CLI는 decision JSON과 GITHUB_OUTPUT을 �
   t.after(() => rm(dir, { recursive: true, force: true }));
   const outputPath = path.join(dir, "decision.json");
   const githubOutputPath = path.join(dir, "github-output.txt");
+  const ledger = JSON.parse(await readFile(LEDGER_PATH, "utf8"));
+  const incheonInv = JSON.parse(await readFile(INVENTORY_PATH, "utf8")).sources
+    .find(({ id }) => id === "incheon-transit-accessibility");
+  const head = ledger.find(({ snapshotId }) => snapshotId === incheonInv.registrationEvidence.snapshotId);
+  const headExpiresMs = Date.parse(head.freshnessExpiresAt);
 
+  const notDue = await decideCurrentIncheonAccessibilityRefresh({
+    inventoryPath: INVENTORY_PATH,
+    ledgerPath: LEDGER_PATH,
+    policyPath: POLICY_PATH,
+    now: new Date(headExpiresMs - 10 * 86_400_000),
+  });
+  assert.equal(notDue.state, "NOT_DUE");
+
+  const due = await decideCurrentIncheonAccessibilityRefresh({
+    inventoryPath: INVENTORY_PATH,
+    ledgerPath: LEDGER_PATH,
+    policyPath: POLICY_PATH,
+    now: new Date(headExpiresMs - 60_000),
+  });
+  assert.equal(due.state, "DUE");
+
+  const expiredNow = new Date(headExpiresMs + 60_000);
   const result = await runCurrentIncheonAccessibilityRefreshDecision({
     inventoryPath: INVENTORY_PATH,
     ledgerPath: LEDGER_PATH,
     policyPath: POLICY_PATH,
     outputPath,
     githubOutputPath,
-    now: new Date("2026-12-01T00:00:00.000Z"),
+    now: expiredNow,
   });
   assert.equal(result.state, "EXPIRED");
   const written = JSON.parse(await readFile(outputPath, "utf8"));
@@ -70,7 +92,7 @@ test("인천 접근성 refresh 판정 CLI는 decision JSON과 GITHUB_OUTPUT을 �
       inventoryPath: badInventoryPath,
       ledgerPath: LEDGER_PATH,
       policyPath: POLICY_PATH,
-      now: new Date("2026-12-01T00:00:00.000Z"),
+      now: expiredNow,
     }),
     /ledger head does not match inventory registration/,
   );

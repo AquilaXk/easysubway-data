@@ -44,7 +44,8 @@ async function inputs({ materializeIncheon = true } = {}) {
   if (accessibilityMatches.length !== 1) throw new Error("current Incheon accessibility source identity is invalid");
   const accessibilityAdmission = accessibilityMatches[0].admissionEvidence;
   const accessibilityRegistration = accessibilityMatches[0].registrationEvidence;
-  if (accessibilityAdmission?.snapshotId !== accessibilityRegistration?.snapshotId
+  if (typeof accessibilityAdmission?.snapshotId !== "string"
+    || typeof accessibilityRegistration?.snapshotId !== "string"
     || typeof accessibilityRegistration?.snapshotFileSha256 !== "string") {
     throw new Error("current Incheon accessibility admission is invalid");
   }
@@ -81,7 +82,7 @@ async function inputs({ materializeIncheon = true } = {}) {
       gwangjuAccessibilityNow,
     }),
     readFile(path.join(root, admission.snapshotPath)),
-    readFile(path.join(root, `tools/datapack/sources/${accessibilityAdmission.snapshotId}.json`)),
+    readFile(path.join(root, `tools/datapack/sources/${accessibilityRegistration.snapshotId}.json`)),
     readJson(timetableAdmissions[0].snapshotPath),
     readJson(timetableAdmissions[1].snapshotPath),
   ]);
@@ -340,8 +341,14 @@ test("인천 timetable materializer는 supplied current topology rename lineage�
     lineage.contentSha256 = topologySnapshot.contentSha256;
   }
   const accessibilitySnapshotBytes = Buffer.from(`${JSON.stringify(accessibilitySnapshot, null, 2)}\n`);
-  inventory.sources.find(({ id }) => id === "incheon-transit-accessibility")
-    .registrationEvidence.snapshotFileSha256 = createHash("sha256").update(accessibilitySnapshotBytes).digest("hex");
+  const incheonRegistration = inventory.sources.find(({ id }) => id === "incheon-transit-accessibility")
+    .registrationEvidence;
+  incheonRegistration.snapshotFileSha256 = createHash("sha256").update(accessibilitySnapshotBytes).digest("hex");
+  incheonRegistration.capturedTopology = {
+    ...incheonRegistration.capturedTopology,
+    snapshotId: topologySnapshot.snapshotId,
+    contentSha256: topologySnapshot.contentSha256,
+  };
   const accessibilityFixture = materializeIncheonAccessibility({
     baseFixture: incheonFixture,
     accessibilitySnapshot,

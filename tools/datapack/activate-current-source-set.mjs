@@ -1383,17 +1383,33 @@ function verifyAndReplaceIncheonCanonicalSourceInventory({
         delete immutableExisting.sourceSha256;
         delete immutableExpected.sourceSha256;
       }
+      const existingMs = typeof existing.updatedAt === "string" ? Date.parse(existing.updatedAt) : Number.NaN;
+      const expectedMs = typeof expectedSource.updatedAt === "string" ? Date.parse(expectedSource.updatedAt) : Number.NaN;
       if (!isDeepStrictEqual(immutableExisting, immutableExpected)
-        || typeof existing.updatedAt !== "string"
-        || Date.parse(existing.updatedAt) >= Date.parse(expectedSource.updatedAt)) {
+        || !Number.isFinite(existingMs)
+        || !Number.isFinite(expectedMs)
+        || existingMs >= expectedMs) {
         throw new Error(`Incheon canonical successor immutable metadata drifted: ${id}`);
       }
-      const oldDate = id === "incheon-transit-station-info"
-        ? existing.updatedAt.slice(0, 10).replaceAll("-", "")
-        : seoulCompactDate(existing.updatedAt);
-      const oldSnapshotId = `${id}-${oldDate}`;
-      if (!/^\d{8}$/u.test(oldDate)
-        || oldRows.length === 0
+      let oldSnapshotId;
+      if (id === "incheon-transit-accessibility") {
+        const isExactUtcMillis = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(existing.updatedAt)
+          && new Date(existingMs).toISOString() === existing.updatedAt;
+        const compactUtc = isExactUtcMillis ? existing.updatedAt.replace(/[-:.]/gu, "") : "";
+        if (!/^\d{8}T\d{9}Z$/u.test(compactUtc)) {
+          throw new Error(`Incheon canonical old successor snapshot is not exact: ${id}`);
+        }
+        oldSnapshotId = `${id}-${compactUtc}`;
+      } else {
+        const oldDate = id === "incheon-transit-station-info"
+          ? existing.updatedAt.slice(0, 10).replaceAll("-", "")
+          : seoulCompactDate(existing.updatedAt);
+        if (!/^\d{8}$/u.test(oldDate)) {
+          throw new Error(`Incheon canonical old successor snapshot is not exact: ${id}`);
+        }
+        oldSnapshotId = `${id}-${oldDate}`;
+      }
+      if (oldRows.length === 0
         || oldRows.some(({ row }) => row.sourceSnapshotId !== oldSnapshotId)) {
         throw new Error(`Incheon canonical old successor snapshot is not exact: ${id}`);
       }

@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { expandExternalStopTimes } from "./lib/external-stop-times.mjs";
+import { topologySnapshotFreshUntil } from "./lib/topology-freshness-cutover.mjs";
 import { candidatePinnedWorkspace } from "./test-fixtures/candidate-pinned-inputs.mjs";
 import { bindBuildSpecToCurrentItx } from "./test-fixtures/current-itx-bound-build-spec.mjs";
 import { createGatedPromotionRoot } from "./test-fixtures/itx-gated-promotion-root.mjs";
@@ -581,9 +582,11 @@ test("source-separated current topology는 capital과 Incheon 1/2 line ownership
 });
 
 test("source-separated current topology materialization은 Incheon 1/2 exact 116 edges만 교체한다", async () => {
-  const [inventory, buildSpec] = await Promise.all([
+  const [inventory, buildSpec, sourceSnapshotsLedger] = await Promise.all([
     readFile(path.join(root, "tools/datapack/source-inventory.json"), "utf8").then(JSON.parse),
     readFile(path.join(root, "tools/datapack/release/candidate-build-spec.json"), "utf8")
+      .then(JSON.parse),
+    readFile(path.join(root, "tools/datapack/release/source-snapshots.json"), "utf8")
       .then(JSON.parse),
   ]);
   const source = (id) => inventory.sources.find((entry) => entry.id === id);
@@ -604,8 +607,8 @@ test("source-separated current topology materialization은 Incheon 1/2 exact 116
       !/^tools\/datapack\/sources\/incheon-line[12]-train-timetable-[0-9]{8}\.json$/u.test(snapshotPath ?? ""))) {
     throw new Error("current Incheon source admission paths are missing");
   }
-  const snapshotBytes = await readFile(path.join(root, topologySnapshotPath));
-  const snapshot = JSON.parse(snapshotBytes);
+  const snapshotBytesRaw = await readFile(path.join(root, topologySnapshotPath));
+  const trackedSnapshot = JSON.parse(snapshotBytesRaw);
   const [accessibilityBytes, line1TimetableBytes, line2TimetableBytes, fixture] = await Promise.all([
     readFile(path.join(root, accessibilitySnapshotPath)),
     readFile(path.join(root, timetableSnapshotPaths[1])),
@@ -618,22 +621,71 @@ test("source-separated current topology materialization은 Incheon 1/2 exact 116
     1: JSON.parse(line1TimetableBytes),
     2: JSON.parse(line2TimetableBytes),
   };
+  const activeAtMs = Math.max(
+    Date.parse(trackedSnapshot.capturedAt),
+    Date.parse(accessibilitySnapshot.capturedAt),
+    ...Object.values(timetableSnapshots).map(({ capturedAt }) => Date.parse(capturedAt)),
+  );
+  const topologyExpiredBeforeAccessibility = Date.parse(trackedSnapshot.freshUntil) <= activeAtMs;
+  const timetablesExpiredBeforeActive = Object.values(timetableSnapshots)
+    .some(({ freshUntil }) => Date.parse(freshUntil) <= activeAtMs);
+  let snapshot = trackedSnapshot;
+  let snapshotBytes = snapshotBytesRaw;
+  let activeTopologySnapshotPath = topologySnapshotPath;
+  let activeTimetableSnapshots = timetableSnapshots;
+  let activeTimetableSnapshotBytes = { 1: line1TimetableBytes, 2: line2TimetableBytes };
+  let activeTimetableSnapshotPaths = timetableSnapshotPaths;
+  if (topologyExpiredBeforeAccessibility) {
+    // 인천 접근성이 독립 후속 갱신으로 앞선 경우(topology 갱신 대기 중), 동일 의미의 동시 활성 topology 후속본으로 materialization 계약을 검증한다.
+    const activeAt = new Date(activeAtMs);
+    snapshot = structuredClone(trackedSnapshot);
+    snapshot.capturedAt = activeAt.toISOString();
+    snapshot.freshUntil = topologySnapshotFreshUntil(snapshot.capturedAt);
+    snapshotBytes = Buffer.from(`${JSON.stringify(snapshot)}\n`);
+    activeTopologySnapshotPath = `tools/datapack/sources/incheon-transit-station-info-${snapshot.capturedAt.slice(0, 10).replaceAll("-", "")}.json`;
+  }
+  const activeTopologySnapshotId = `incheon-transit-station-info-${snapshot.capturedAt.slice(0, 10).replaceAll("-", "")}`;
+  if (topologyExpiredBeforeAccessibility || timetablesExpiredBeforeActive) {
+    const activeAt = new Date(activeAtMs);
+    const seoulDateParts = Object.fromEntries(new Intl.DateTimeFormat("en", {
+      timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(activeAt).map(({ type, value }) => [type, value]));
+    const seoulDate = `${seoulDateParts.year}${seoulDateParts.month}${seoulDateParts.day}`;
+    activeTimetableSnapshots = {};
+    activeTimetableSnapshotBytes = {};
+    activeTimetableSnapshotPaths = {};
+    for (const lineNumber of [1, 2]) {
+      const nextTimetable = structuredClone(timetableSnapshots[lineNumber]);
+      nextTimetable.capturedAt = activeAt.toISOString();
+      nextTimetable.freshUntil = new Date(activeAt.getTime() + 86_400_000).toISOString();
+      nextTimetable.topologySnapshotId = activeTopologySnapshotId;
+      if (Array.isArray(nextTimetable.topologyLineages)) {
+        nextTimetable.topologyLineages = nextTimetable.topologyLineages.map((lineage) => ({
+          ...lineage,
+          snapshotId: activeTopologySnapshotId,
+        }));
+      }
+      activeTimetableSnapshots[lineNumber] = nextTimetable;
+      activeTimetableSnapshotBytes[lineNumber] = Buffer.from(`${JSON.stringify(nextTimetable)}\n`);
+      activeTimetableSnapshotPaths[lineNumber] = `tools/datapack/sources/incheon-line${lineNumber}-train-timetable-${seoulDate}.json`;
+    }
+  }
   const now = new Date(Math.max(
     Date.parse(snapshot.capturedAt),
     Date.parse(accessibilitySnapshot.capturedAt),
-    ...Object.values(timetableSnapshots).map(({ capturedAt }) => Date.parse(capturedAt)),
+    ...Object.values(activeTimetableSnapshots).map(({ capturedAt }) => Date.parse(capturedAt)),
   ) + 1);
   const currentInventory = activateCurrentIncheonSourceAdmissions({
     sourceInventory: inventory,
     topologySnapshot: snapshot,
     topologySnapshotBytes: snapshotBytes,
-    topologySnapshotPath,
+    topologySnapshotPath: activeTopologySnapshotPath,
     accessibilitySnapshot,
     accessibilitySnapshotBytes: accessibilityBytes,
     accessibilitySnapshotPath,
-    timetableSnapshots,
-    timetableSnapshotBytes: { 1: line1TimetableBytes, 2: line2TimetableBytes },
-    timetableSnapshotPaths,
+    timetableSnapshots: activeTimetableSnapshots,
+    timetableSnapshotBytes: activeTimetableSnapshotBytes,
+    timetableSnapshotPaths: activeTimetableSnapshotPaths,
     now: now.toISOString(),
   });
   const incheonAdmission = currentInventory.sources.find(({ id }) => id === "incheon-transit-station-info")
@@ -706,6 +758,9 @@ test("source-separated current topology materialization은 Incheon 1/2 exact 116
   const existingStationInfoSource = pack.sourceInventory.find(({ id }) => id === stationInfoSource.id);
   if (existingStationInfoSource == null) {
     pack.sourceInventory.push(stationInfoSource);
+  } else if (topologyExpiredBeforeAccessibility) {
+    assert.deepEqual({ ...existingStationInfoSource, updatedAt: stationInfoSource.updatedAt }, stationInfoSource);
+    existingStationInfoSource.updatedAt = stationInfoSource.updatedAt;
   } else {
     assert.deepEqual(existingStationInfoSource, stationInfoSource);
   }
@@ -806,15 +861,37 @@ test("source-separated current topology materialization은 Incheon 1/2 exact 116
   assert.doesNotThrow(() => validateProductionIncheonAccessibilityFixture(
     [accessibilityFixture], accessibilityAdmission,
   ));
+  const accessibilityLedgerEntry = sourceSnapshotsLedger.find(
+    (entry) => entry.sourceId === "incheon-transit-accessibility"
+      && entry.snapshotId === accessibilityAdmission.snapshotId,
+  );
+  assert.ok(accessibilityLedgerEntry, "registered Incheon accessibility ledger entry must exist");
+  const activeSourceSnapshots = buildSpec.sourceSnapshots.map((entry) => (
+    entry.sourceId === "incheon-transit-accessibility"
+      ? {
+        ...entry,
+        snapshotId: accessibilityLedgerEntry.snapshotId,
+        rawObjectUri: accessibilityLedgerEntry.rawObjectUri,
+        rawSha256: accessibilityLedgerEntry.rawSha256,
+        schemaFingerprint: accessibilityLedgerEntry.schemaFingerprint,
+        adminReviewRecordHash: accessibilityLedgerEntry.adminReviewRecordHash,
+        licenseStatus: accessibilityLedgerEntry.licenseStatus,
+        redistributionAllowed: accessibilityLedgerEntry.redistributionAllowed,
+        credentialRedacted: accessibilityLedgerEntry.credentialRedacted,
+        snapshotStatus: accessibilityLedgerEntry.snapshotStatus,
+        freshnessExpiresAt: accessibilityLedgerEntry.freshnessExpiresAt,
+      }
+      : entry
+  ));
   assert.equal(productionAccessibilityFreshUntil(
     [accessibilityFixture],
     currentInventory,
-    buildSpec.sourceSnapshots,
+    activeSourceSnapshots,
     now,
     { admittedAccessibilityEvidence: new Map([[accessibilityAdmission.source.id, accessibilityAdmission]]) },
   ), accessibilityAdmission.freshUntil);
   assert.throws(() => productionAccessibilityFreshUntil(
-    [accessibilityFixture], currentInventory, buildSpec.sourceSnapshots, now,
+    [accessibilityFixture], currentInventory, activeSourceSnapshots, now,
   ), /production accessibility snapshot mismatch: incheon-transit-accessibility/);
   const wrongEvidenceFixture = structuredClone(accessibilityFixture);
   wrongEvidenceFixture.facilities[0].evidenceHash = "0".repeat(64);

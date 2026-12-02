@@ -19,6 +19,15 @@ import { validateLineage } from "./source-snapshot-policy.mjs";
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 
+function nextUtcDayInstant(previousRetrievedAt, timeSuffix = "T00:00:00.000Z") {
+  const prevMs = Date.parse(previousRetrievedAt);
+  const nextDay = new Date(prevMs + 86_400_000).toISOString().slice(0, 10);
+  const candidate = `${nextDay}${timeSuffix}`;
+  if (Date.parse(candidate) > prevMs) return candidate;
+  const followingDay = new Date(prevMs + 2 * 86_400_000).toISOString().slice(0, 10);
+  return `${followingDay}${timeSuffix}`;
+}
+
 async function buildTempRepo(t) {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "incheon-successor-repo-"));
   const extRoot = await mkdtemp(path.join(os.tmpdir(), "incheon-successor-ext-"));
@@ -28,6 +37,9 @@ async function buildTempRepo(t) {
   ]));
 
   const inventory = JSON.parse(await readFile(path.join(ROOT, "tools/datapack/source-inventory.json"), "utf8"));
+  const ledger = JSON.parse(await readFile(path.join(ROOT, "tools/datapack/release/source-snapshots.json"), "utf8"));
+  const lineage = validateLineage(ledger);
+  const previousHead = ledger.find(({ snapshotId }) => snapshotId === lineage.headsBySource["incheon-transit-accessibility"]);
   const topologyRel = inventory.sources.find(({ id }) => id === "incheon-transit-station-info").topologyAdmissionEvidence.snapshotPath;
   for (const rel of [
     "tools/datapack/source-inventory.json",
@@ -41,7 +53,11 @@ async function buildTempRepo(t) {
   }
 
   const observationRoot = path.join(extRoot, "observation");
-  const capturedAt = "2026-12-01T00:00:00.000Z";
+  const capturedAt = nextUtcDayInstant(previousHead.retrievedAt, "T00:00:00.000Z");
+  const capturedDayCompact = capturedAt.slice(0, 10).replaceAll("-", "");
+  const storedAt = new Date(Date.parse(capturedAt) + 60_000).toISOString();
+  const registerNow = new Date(Date.parse(capturedAt) + 120_000);
+  const rawRetentionExpiresAt = new Date(Date.parse(capturedAt) + 90 * 86_400_000).toISOString();
   await runIncheonAccessibilityCollector([
     "--elevator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv"),
     "--escalator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv"),
@@ -63,18 +79,18 @@ async function buildTempRepo(t) {
     snapshotRawSha256: snapshot.rawSha256,
     capturedAt,
     snapshotFileSha256: manifest.snapshotFileSha256,
-    rawObjectUri: `oci://axvym6vk8g7i/easysubway-datapacks/source-raw/incheon-transit-accessibility/20261201/${sha(rawBytes)}.json`,
+    rawObjectUri: `oci://axvym6vk8g7i/easysubway-datapacks/source-raw/incheon-transit-accessibility/${capturedDayCompact}/${sha(rawBytes)}.json`,
     rawObjectSha256: sha(rawBytes),
     byteSize: rawBytes.length,
-    storedAt: "2026-12-01T00:01:00.000Z",
-    rawRetentionExpiresAt: "2027-03-01T00:00:00.000Z",
+    storedAt,
+    rawRetentionExpiresAt,
   };
   await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
-  return { repoRoot, observationRoot, receiptPath, snapshot, receipt };
+  return { repoRoot, observationRoot, receiptPath, snapshot, receipt, previousHead, capturedAt, registerNow };
 }
 
 test("후속 인천 접근성 스냅샷 등록기는 원장 계보를 잇고 최초 admissionEvidence를 보존하며 registrationEvidence를 갱신한다", async (t) => {
-  const { repoRoot, observationRoot, receiptPath, snapshot } = await buildTempRepo(t);
+  const { repoRoot, observationRoot, receiptPath, snapshot, previousHead, capturedAt, registerNow } = await buildTempRepo(t);
   const beforeInv = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/source-inventory.json"), "utf8"));
   const beforeAdmission = structuredClone(beforeInv.sources.find(({ id }) => id === "incheon-transit-accessibility").admissionEvidence);
 
@@ -82,7 +98,7 @@ test("후속 인천 접근성 스냅샷 등록기는 원장 계보를 잇고 최
     repositoryRoot: repoRoot,
     observationRoot,
     receiptPath,
-    now: new Date("2026-12-01T00:02:00.000Z"),
+    now: registerNow,
   });
   assert.equal(result.status, "REGISTERED");
   assert.equal(result.snapshotId, snapshot.snapshotId);
@@ -96,7 +112,7 @@ test("후속 인천 접근성 스냅샷 등록기는 원장 계보를 잇고 최
   const afterSource = afterInv.sources.find(({ id }) => id === "incheon-transit-accessibility");
   assert.deepEqual(afterSource.admissionEvidence, beforeAdmission);
   assert.equal(afterSource.registrationEvidence.snapshotId, snapshot.snapshotId);
-  assert.equal(afterSource.retrievedAt, "2026-12-01");
+  assert.equal(afterSource.retrievedAt, capturedAt.slice(0, 10));
 
   const afterLedger = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/release/source-snapshots.json"), "utf8"));
   const lineage = validateLineage(afterLedger);
@@ -106,14 +122,14 @@ test("후속 인천 접근성 스냅샷 등록기는 원장 계보를 잇고 최
   assert.equal(head.diffSummary.status, "CHANGED");
 });
 
-test("후속 인천 접근성 스냅샷 등록기는 저장소 내부 경로·변조된 영수증·만료 스냅샷을 fail closed한다", async (t) => {
-  const { repoRoot, observationRoot, receiptPath, receipt } = await buildTempRepo(t);
+test("후속 인천 접근성 스냅샷 등록기는 저장소 내부 경로·변조된 영수증·만료 스냅샷·약관 변경을 fail closed한다", async (t) => {
+  const { repoRoot, observationRoot, receiptPath, receipt, registerNow } = await buildTempRepo(t);
   await assert.rejects(
     registerCurrentIncheonAccessibilitySnapshot({
       repositoryRoot: repoRoot,
       observationRoot: path.join(repoRoot, "tools/datapack"),
       receiptPath,
-      now: new Date("2026-12-01T00:02:00.000Z"),
+      now: registerNow,
     }),
     /must stay outside repository/,
   );
@@ -125,7 +141,7 @@ test("후속 인천 접근성 스냅샷 등록기는 저장소 내부 경로·�
       repositoryRoot: repoRoot,
       observationRoot,
       receiptPath: badReceiptPath,
-      now: new Date("2026-12-01T00:02:00.000Z"),
+      now: registerNow,
     }),
     /OCI receipt binding is invalid/,
   );
@@ -135,9 +151,36 @@ test("후속 인천 접근성 스냅샷 등록기는 저장소 내부 경로·�
       repositoryRoot: repoRoot,
       observationRoot,
       receiptPath,
-      now: new Date("2027-06-01T00:00:00.000Z"),
+      now: new Date(registerNow.getTime() + 180 * 86_400_000),
     }),
     /stale/,
+  );
+
+  const govPath = path.join(repoRoot, "tools/datapack/source-governance-policy.json");
+  const origGovBytes = await readFile(govPath);
+  const changedTermsGov = JSON.parse(origGovBytes.toString("utf8"));
+  changedTermsGov.sources.find(({ sourceId }) => sourceId === "incheon-transit-accessibility").licenseReview.termsHash = "0".repeat(64);
+  await writeFile(govPath, `${JSON.stringify(changedTermsGov, null, 2)}\n`);
+  await assert.rejects(
+    registerCurrentIncheonAccessibilitySnapshot({
+      repositoryRoot: repoRoot,
+      observationRoot,
+      receiptPath,
+      now: registerNow,
+    }),
+    /carry-forward failed: LICENSE_CHANGED/,
+  );
+  const expiredReviewGov = JSON.parse(origGovBytes.toString("utf8"));
+  expiredReviewGov.sources.find(({ sourceId }) => sourceId === "incheon-transit-accessibility").licenseReview.nextReviewAt = registerNow.toISOString();
+  await writeFile(govPath, `${JSON.stringify(expiredReviewGov, null, 2)}\n`);
+  await assert.rejects(
+    registerCurrentIncheonAccessibilitySnapshot({
+      repositoryRoot: repoRoot,
+      observationRoot,
+      receiptPath,
+      now: registerNow,
+    }),
+    /carry-forward failed: REVIEW_EXPIRED/,
   );
 });
 
@@ -163,9 +206,14 @@ test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit�
   }
 
   const baseLedger = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/release/source-snapshots.json"), "utf8"));
+  const previousHead = baseLedger.find(({ snapshotId }) => snapshotId === validateLineage(baseLedger).headsBySource["incheon-transit-accessibility"]);
   const observationRoot = path.join(extRoot, "observation");
   const receiptPath = path.join(extRoot, "receipt.json");
-  const capturedAt = "2026-12-01T16:37:00.000Z";
+  const capturedAt = nextUtcDayInstant(previousHead.retrievedAt, "T16:37:00.000Z");
+  const publishNow = new Date(Date.parse(capturedAt) + 30_000);
+  const registerNow = new Date(Date.parse(capturedAt) + 60_000);
+  const admissionNow = new Date(Date.parse(capturedAt) + 120_000);
+  const expectedSnapshotId = `incheon-transit-accessibility-${capturedAt.replaceAll(/[-:.]/gu, "")}`;
   await runIncheonAccessibilityCollector([
     "--elevator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15083478.csv"),
     "--escalator-input", path.join(ROOT, "tools/datapack/fixtures/incheon-accessibility-raw/data-go-15010199.csv"),
@@ -196,17 +244,17 @@ test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit�
         "https://objectstorage.ap-seoul-1.oraclecloud.com/p/redacted/n/axvym6vk8g7i/b/easysubway-datapacks/o",
     },
     client: fakeClient,
-    now: new Date("2026-12-01T16:37:30.000Z"),
+    now: publishNow,
   });
 
   const reg = await registerCurrentIncheonAccessibilitySnapshot({
     repositoryRoot: repoRoot,
     observationRoot,
     receiptPath,
-    now: new Date("2026-12-01T16:38:00.000Z"),
+    now: registerNow,
   });
   assert.equal(reg.status, "REGISTERED");
-  assert.equal(reg.snapshotId, "incheon-transit-accessibility-20261201T163700000Z");
+  assert.equal(reg.snapshotId, expectedSnapshotId);
 
   const nextLedger = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/release/source-snapshots.json"), "utf8"));
   const gate = evaluateLedgerChange({
@@ -218,7 +266,6 @@ test("수집→OCI 발행→후속 등록→원장 게이트→물질화 admit�
 
   const nextInventory = JSON.parse(await readFile(path.join(repoRoot, "tools/datapack/source-inventory.json"), "utf8"));
   const snapshotBytes = await readFile(path.join(repoRoot, `tools/datapack/sources/${reg.snapshotId}.json`));
-  const admissionNow = new Date("2026-12-01T16:39:00.000Z");
   const admission = admittedIncheonAccessibilityEvidence({
     sourceInventory: nextInventory,
     snapshot: JSON.parse(snapshotBytes.toString("utf8")),

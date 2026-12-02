@@ -20,7 +20,7 @@ import { collectKricStandardAccessibilityObservation } from "./collect-kric-acce
 import { deriveFreshnessExpiresAt } from "./freshness-policy.mjs";
 import { buildIncheonSnapshotLedgerRow, prepareIncheonDatapackSourceRegistration } from "./register-incheon-datapack-sources.mjs";
 import { validateLineage } from "./source-snapshot-policy.mjs";
-import { admitOutOfStationTransferLinks, resolveKricEscalatorSnapshot, withCapitalKricFacilities, officialTransferEndpointRecords, packOutOfStationTransferLinks, applyMeasuredTransferTimePrecedence, assertCandidateClockAfterRawStorage, prepareNationwideCandidate, resolveSeoulMeasuredTransferMetrics, formatPlatformInfo, gwangjuFacilityState, regionalFacilityTypeCounts, busanFacilityState, officialTransferMetricsByDirection, resolveBusanTransferMetrics, resolveMolitTransferSnapshot, resolveNationwideCandidateInputSnapshots } from "./prepare-nationwide-candidate-run.mjs";
+import { admitOutOfStationTransferLinks, rematerializeIncheonAccessibilityIntoFixture, resolveIncheonAccessibilityRematerialization, resolveKricEscalatorSnapshot, withCapitalKricFacilities, officialTransferEndpointRecords, packOutOfStationTransferLinks, applyMeasuredTransferTimePrecedence, assertCandidateClockAfterRawStorage, prepareNationwideCandidate, resolveSeoulMeasuredTransferMetrics, formatPlatformInfo, gwangjuFacilityState, regionalFacilityTypeCounts, busanFacilityState, officialTransferMetricsByDirection, resolveBusanTransferMetrics, resolveMolitTransferSnapshot, resolveNationwideCandidateInputSnapshots } from "./prepare-nationwide-candidate-run.mjs";
 import { sha256 } from "../lib/hash.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -3134,5 +3134,127 @@ test("반증: 대전·광주 KRIC 조회에 역 누락·비정상 결과 코드�
   assert.equal(
     afterEscalator.stationFacilityEvidence.filter((e) => e.sourceId === "kric-station-escalator-detailed" && regionalLineIds.has(e.lineId)).length,
     0,
+  );
+});
+
+test("resolveIncheonAccessibilityRematerialization은 기반 팩이 head와 일치하면 읽기를 생략하고, 후속 스냅샷이 앞서면 검증된 바이트를 반환하며 변조 시 fail closed한다", async () => {
+  const [sourceInventory, snapshots, baseFixture] = await Promise.all([
+    readFile(path.join(root, "tools/datapack/source-inventory.json"), "utf8").then(JSON.parse),
+    readFile(path.join(root, "tools/datapack/release/source-snapshots.json"), "utf8").then(JSON.parse),
+    readFile(path.join(root, "tools/datapack/release/capital-production-canonical-pack.json"), "utf8").then(JSON.parse),
+  ]);
+  const pack = baseFixture.packs[0];
+  const incheonSource = sourceInventory.sources.find(({ id }) => id === "incheon-transit-accessibility");
+  const headId = incheonSource.registrationEvidence.snapshotId;
+  const headRow = snapshots.find(({ snapshotId }) => snapshotId === headId);
+  const fanIn = {
+    selectedSources: [{
+      sourceId: "incheon-transit-accessibility",
+      snapshotId: headRow.snapshotId,
+      contentSha256: headRow.contentSha256,
+      rawSha256: headRow.rawSha256,
+    }],
+  };
+
+  // 1. 기반 팩 행과 sourceInventory.updatedAt이 모두 head와 일치하면 추가 파일 읽기 없이 null을 반환한다(고정 입력 매니페스트 보존).
+  const matchedPack = {
+    sourceInventory: [{ id: "incheon-transit-accessibility", updatedAt: incheonSource.registrationEvidence.capturedAt }],
+    facilities: [{ sourceId: "incheon-transit-accessibility", sourceSnapshotId: headRow.snapshotId, evidenceHash: headRow.contentSha256 }],
+    stationFacilityEvidence: [{ sourceId: "incheon-transit-accessibility", sourceSnapshotId: headRow.snapshotId, evidenceHash: headRow.contentSha256 }],
+  };
+  let readCalls = 0;
+  const noRead = async () => { readCalls += 1; throw new Error("unexpected read"); };
+  assert.equal(await resolveIncheonAccessibilityRematerialization({ pack: matchedPack, fanIn, sourceInventory, snapshots, read: noRead }), null);
+  assert.equal(readCalls, 0);
+
+  // 1b. 행은 같아도 sourceInventory.updatedAt이 구버전이면 재물질화를 건너뛰지 않고 head 바이트를 읽는다.
+  const staleSourceMetaPack = {
+    ...matchedPack,
+    sourceInventory: [{ id: "incheon-transit-accessibility", updatedAt: "2026-08-28T04:33:56.000Z" }],
+  };
+  const diskRead = (rel) => readFile(path.join(root, rel));
+  const rematForStaleMeta = await resolveIncheonAccessibilityRematerialization({
+    pack: staleSourceMetaPack, fanIn, sourceInventory, snapshots, read: diskRead,
+  });
+  assert.equal(rematForStaleMeta.snapshot.snapshotId, headRow.snapshotId);
+
+  // 2. 기반 팩 행이 구버전이면 fan-in head 스냅샷 바이트를 읽고 해시를 검증해 반환한다.
+  const stalePack = {
+    sourceInventory: [{ id: "incheon-transit-accessibility", updatedAt: "2026-08-28T04:33:56.000Z" }],
+    facilities: [{ sourceId: "incheon-transit-accessibility", sourceSnapshotId: "incheon-transit-accessibility-20260828T043356000Z", evidenceHash: "0".repeat(64) }],
+    stationFacilityEvidence: [{ sourceId: "incheon-transit-accessibility", sourceSnapshotId: "incheon-transit-accessibility-20260828T043356000Z", evidenceHash: "0".repeat(64) }],
+  };
+  const remat = await resolveIncheonAccessibilityRematerialization({ pack: stalePack, fanIn, sourceInventory, snapshots, read: diskRead });
+  assert.equal(remat.snapshotPath, `tools/datapack/sources/${headRow.snapshotId}.json`);
+  assert.equal(remat.snapshot.snapshotId, headRow.snapshotId);
+  assert.equal(sha256(remat.bytes), incheonSource.registrationEvidence.snapshotFileSha256);
+
+  // 2b. rematerializeIncheonAccessibilityIntoFixture는 sourceId 기준으로만 기존 행을 교체하고 타 원천의 facility-incheon-* 행은 보존한다.
+  const incheonTopPath = sourceInventory.sources.find(({ id }) => id === "incheon-transit-station-info").topologyAdmissionEvidence.snapshotPath;
+  const incheonTopology = JSON.parse(await diskRead(incheonTopPath));
+  const incheonTopId = path.basename(incheonTopPath, ".json");
+  const fixtureCopy = structuredClone(baseFixture);
+  const foreignFacility = {
+    id: "facility-incheon-foreign-keep",
+    stationId: fixtureCopy.packs[0].stations[0].id,
+    lineId: fixtureCopy.packs[0].lines[0].id,
+    sourceId: "kric-station-convenience-standard",
+    type: "ELEVATOR",
+  };
+  const nonPrefixedOldIncheonFacility = {
+    id: "legacy-incheon-acc-row",
+    stationId: fixtureCopy.packs[0].stations[0].id,
+    lineId: fixtureCopy.packs[0].lines[0].id,
+    sourceId: "incheon-transit-accessibility",
+    sourceSnapshotId: "incheon-transit-accessibility-20260828T043356000Z",
+    type: "ELEVATOR",
+  };
+  fixtureCopy.packs[0].facilities.push(foreignFacility, nonPrefixedOldIncheonFacility);
+  const rematerialized = rematerializeIncheonAccessibilityIntoFixture({
+    materializedFixture: fixtureCopy,
+    incheonAccessibility: remat,
+    incheonTopology,
+    incheonTopologySnapshotId: incheonTopId,
+    sourceInventory,
+    evaluatedAt: new Date(Date.parse(remat.snapshot.capturedAt) + 60_000).toISOString(),
+  });
+  const rematPack = rematerialized.packs[0];
+  assert.ok(rematPack.facilities.some(({ id }) => id === "facility-incheon-foreign-keep"), "타 원천의 facility-incheon-* 행이 보존되어야 한다");
+  assert.equal(rematPack.facilities.some(({ id }) => id === "legacy-incheon-acc-row"), false, "구 인천 접근성 행은 id 접두사와 무관하게 제거되어야 한다");
+  const newIncheonFacs = rematPack.facilities.filter(({ sourceId }) => sourceId === "incheon-transit-accessibility");
+  const newIncheonEv = rematPack.stationFacilityEvidence.filter(({ sourceId }) => sourceId === "incheon-transit-accessibility");
+  assert.equal(newIncheonFacs.length, 213);
+  assert.equal(newIncheonEv.length, 213);
+  assert.ok(newIncheonFacs.every((r) => r.sourceSnapshotId === headRow.snapshotId && r.evidenceHash === headRow.contentSha256));
+  assert.ok(newIncheonEv.every((r) => r.sourceSnapshotId === headRow.snapshotId && r.evidenceHash === headRow.contentSha256));
+  assert.equal(
+    rematPack.sourceInventory.find(({ id }) => id === "incheon-transit-accessibility")?.updatedAt,
+    remat.snapshot.capturedAt,
+  );
+
+  // 3. 등록 파일 바이트가 변조되면 fail closed로 거부한다.
+  await assert.rejects(
+    resolveIncheonAccessibilityRematerialization({
+      pack: stalePack,
+      fanIn,
+      sourceInventory,
+      snapshots,
+      read: async () => Buffer.from("{}\n"),
+    }),
+    /nationwide candidate input digest mismatch for incheon-transit-accessibility/,
+  );
+
+  // 4. registrationEvidence.contentSha256이 fan-in head와 다르면 fail closed로 거부한다.
+  const driftedInventory = structuredClone(sourceInventory);
+  driftedInventory.sources.find(({ id }) => id === "incheon-transit-accessibility").registrationEvidence.contentSha256 = "0".repeat(64);
+  await assert.rejects(
+    resolveIncheonAccessibilityRematerialization({
+      pack: stalePack,
+      fanIn,
+      sourceInventory: driftedInventory,
+      snapshots,
+      read: diskRead,
+    }),
+    /registration does not match fan-in head/,
   );
 });

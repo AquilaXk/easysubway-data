@@ -16,6 +16,10 @@ import {
 } from "./collect-incheon-accessibility.mjs";
 import { validateIncheonStationInfoSnapshot } from "./collect-incheon-station-info.mjs";
 import { deriveFreshnessExpiresAt } from "./freshness-policy.mjs";
+import {
+  carriedAdmissionGovernanceViolation,
+  carriedAdmissionLineage,
+} from "./lib/carried-admission.mjs";
 import { deriveRawRetentionExpiresAt, validateSourceGovernancePolicy } from "./source-governance-policy.mjs";
 import {
   buildSnapshotDiff,
@@ -362,6 +366,22 @@ export async function registerCurrentIncheonAccessibilitySnapshot({
   nextLedgerEntry.diffSummary = buildSnapshotDiff(previous, nextLedgerEntry);
   const nextLedger = [...ledger, nextLedgerEntry];
   validateLineage(nextLedger);
+  const { violation: lineageViolation } = carriedAdmissionLineage({
+    sourceId: SOURCE_ID,
+    approved: source.admissionEvidence,
+    ledger: nextLedger,
+    head: nextLedgerEntry,
+    schemaFingerprint: snapshot.schemaFingerprint,
+  });
+  const carryViolation = lineageViolation
+    ?? carriedAdmissionGovernanceViolation({
+      licenseEvidenceHash: source.admissionEvidence.licenseEvidenceHash,
+      governanceEntry: policy,
+      evaluatedAt: now.getTime(),
+    });
+  if (carryViolation !== null) {
+    throw new Error(`Incheon accessibility admission carry-forward failed: ${carryViolation}`);
+  }
 
   const nextInventory = structuredClone(inventory);
   const nextSource = sourceById(nextInventory, SOURCE_ID);

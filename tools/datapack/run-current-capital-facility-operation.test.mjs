@@ -476,16 +476,17 @@ test("collection preflight judges fan-in selected ledger heads instead of the ca
   ledger.find(({ snapshotId }) => snapshotId === topologyId).credentialRedacted = true;
   // 다른 원천(인천 접근성)이 후보 재생성 없이 새 원장 head를 등록한 상태를 만든다.
   const priorId = candidate.sourceSnapshots.find(({ sourceId }) => sourceId === "incheon-transit-accessibility").snapshotId;
-  const prior = ledger.find(({ snapshotId }) => snapshotId === priorId);
+  const currentHeadId = validateLineage(ledger).headsBySource["incheon-transit-accessibility"];
+  const currentHead = ledger.find(({ snapshotId }) => snapshotId === currentHeadId);
   const successor = {
-    ...structuredClone(prior),
-    snapshotId: `${prior.snapshotId}-successor`,
-    previousSnapshotId: prior.snapshotId,
-    retrievedAt: new Date(NOW.getTime() - 30_000).toISOString(),
+    ...structuredClone(currentHead),
+    snapshotId: `${currentHead.snapshotId}-successor`,
+    previousSnapshotId: currentHead.snapshotId,
+    retrievedAt: new Date(Math.max(Date.parse(currentHead.retrievedAt) + 1_000, NOW.getTime() - 30_000)).toISOString(),
     freshnessExpiresAt: new Date(NOW.getTime() + 24 * 60 * 60 * 1_000).toISOString(),
   };
   delete successor.rootSupersession;
-  successor.diffSummary = buildSnapshotDiff(prior, successor);
+  successor.diffSummary = buildSnapshotDiff(currentHead, successor);
   ledger.push(successor);
   await writeJson(ledgerPath, ledger);
   await bindReleaseRequestToCandidate(repositoryRoot);

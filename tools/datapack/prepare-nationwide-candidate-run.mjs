@@ -28,6 +28,7 @@ import {
   canonicalCurrentCapitalStationLineInputJson,
 } from "./current-capital-station-line-contract.mjs";
 import { outOfStationTransferNetworkEdges } from "./build-datapack.mjs";
+import { materializeIncheonAccessibility } from "./materialize-incheon-accessibility.mjs";
 import { HOLIDAYS_2026, materializeIncheonTimetable } from "./materialize-incheon-timetable.mjs";
 import { buildNationwidePlatformInfoMap } from "./lib/nationwide-platform-resolver.mjs";
 import { holidayCalendarViolations, integrateRegionalTimetables, retainedKasiHolidayDates } from "./lib/regional-timetable-integrator.mjs";
@@ -1110,6 +1111,72 @@ function parseMolitTransferCsvRows(molitTransferGzipBytes) {
   });
 }
 
+export async function resolveIncheonAccessibilityRematerialization({ pack, fanIn, sourceInventory, snapshots, read }) {
+  const sourceId = "incheon-transit-accessibility";
+  const head = fanInHead(fanIn, sourceId);
+  const ledgerHead = terminalHead(sourceId, snapshots);
+  if (ledgerHead.snapshotId !== head.snapshotId) {
+    throw new Error(`nationwide candidate input fan-in selection does not match ledger head for ${sourceId}`);
+  }
+  const source = exactInventorySource(sourceInventory, sourceId);
+  const reg = source.registrationEvidence;
+  const baseRows = (pack.stationFacilityEvidence ?? []).filter((row) => row?.sourceId === sourceId);
+  const baseFacilities = (pack.facilities ?? []).filter((row) => row?.sourceId === sourceId);
+  const baseSources = (pack.sourceInventory ?? []).filter((row) => row?.id === sourceId);
+  const expectedEvidenceHash = reg?.contentSha256 ?? head.contentSha256;
+  const expectedCapturedAt = reg?.capturedAt ?? ledgerHead.retrievedAt;
+  const baseMatchesHead = baseRows.length > 0
+    && baseFacilities.length > 0
+    && baseRows.length === baseFacilities.length
+    && baseSources.length === 1
+    && baseSources[0].updatedAt === expectedCapturedAt
+    && baseRows.every((row) => row.sourceSnapshotId === head.snapshotId && row.evidenceHash === expectedEvidenceHash)
+    && baseFacilities.every((row) => row.sourceSnapshotId === head.snapshotId && row.evidenceHash === expectedEvidenceHash);
+  if (baseMatchesHead) return null;
+  if (!reg
+    || reg.snapshotId !== head.snapshotId
+    || !SHA256_PATTERN.test(reg.snapshotFileSha256 ?? "")
+    || reg.contentSha256 !== head.contentSha256
+    || reg.rawObjectSha256 !== head.rawSha256) {
+    throw new Error(`nationwide candidate Incheon accessibility registration does not match fan-in head`);
+  }
+  const snapshotPath = `tools/datapack/sources/${head.snapshotId}.json`;
+  const bytes = Buffer.from(await read(snapshotPath));
+  if (sha256(bytes) !== reg.snapshotFileSha256) {
+    throw new Error(`nationwide candidate input digest mismatch for ${sourceId}`);
+  }
+  let snapshot;
+  try { snapshot = JSON.parse(bytes.toString("utf8")); }
+  catch { throw new Error(`nationwide candidate input is invalid JSON for ${sourceId}`); }
+  return { snapshotPath, bytes, snapshot };
+}
+
+export function rematerializeIncheonAccessibilityIntoFixture({
+  materializedFixture,
+  incheonAccessibility,
+  incheonTopology,
+  incheonTopologySnapshotId,
+  sourceInventory,
+  evaluatedAt,
+}) {
+  const preIncheonAccPack = materializedFixture.packs[0];
+  preIncheonAccPack.sourceInventory = (preIncheonAccPack.sourceInventory ?? [])
+    .filter((s) => s.id !== "incheon-transit-accessibility");
+  preIncheonAccPack.facilities = (preIncheonAccPack.facilities ?? [])
+    .filter((f) => f.sourceId !== "incheon-transit-accessibility");
+  preIncheonAccPack.stationFacilityEvidence = (preIncheonAccPack.stationFacilityEvidence ?? [])
+    .filter((e) => e.sourceId !== "incheon-transit-accessibility");
+  return materializeIncheonAccessibility({
+    baseFixture: materializedFixture,
+    accessibilitySnapshot: incheonAccessibility.snapshot,
+    accessibilitySnapshotBytes: incheonAccessibility.bytes,
+    topologySnapshot: { ...incheonTopology, snapshotId: incheonTopologySnapshotId },
+    inventory: sourceInventory,
+    topologyMode: "registered-topology-successor",
+    now: new Date(evaluatedAt),
+  });
+}
+
 async function loadNationwideCandidateInputs({ repositoryRoot, readRepositoryFile }) {
   const read = readRepositoryFile ?? (async (rel) => readFile(path.join(repositoryRoot, rel)));
   const [
@@ -1167,6 +1234,9 @@ async function loadNationwideCandidateInputs({ repositoryRoot, readRepositoryFil
   const busanTransfer = await resolveBusanTransferMetrics({ fanIn, sourceInventory, read });
   const daejeonTimetable = inputSnapshots.daejeonTimetable;
   const gwangjuTimetable = inputSnapshots.gwangjuTimetable;
+  const incheonAccessibility = await resolveIncheonAccessibilityRematerialization({
+    pack, fanIn, sourceInventory, snapshots, read,
+  });
 
   return {
     read,
@@ -1189,6 +1259,7 @@ async function loadNationwideCandidateInputs({ repositoryRoot, readRepositoryFil
     incheonTopology: inputJson("incheonTopology"),
     incheonLine1: inputJson("incheonLine1"),
     incheonLine2: inputJson("incheonLine2"),
+    incheonAccessibility,
     busanAccessibility: inputJson("busanAccessibility"),
     daeguAccessibility: inputJson("daeguAccessibility"),
     daejeonAccessibility: inputJson("daejeonAccessibility"),
@@ -1504,7 +1575,7 @@ async function prepareNationwideTransfersAndEdges({
 function initializeNationwidePackAndOfficialTimetables({
   baseFixture, targets, stationPathwayNodes, stationPathwayEdges, transferRules,
   outOfStationTransferLinks, rides, incheonTopology, incheonTopologySnapshotId,
-  incheonLine1, incheonLine2, capitalTimetable, korailTimetable, stationLinesTimetable,
+  incheonLine1, incheonLine2, incheonAccessibility, capitalTimetable, korailTimetable, stationLinesTimetable,
   daegyeongTimetable, sourceInventory, snapshots, evaluatedAt,
 }) {
   const nationwideFixture = structuredClone(baseFixture);
@@ -1543,13 +1614,24 @@ function initializeNationwidePackAndOfficialTimetables({
   Object.assign(nationwidePack, removeLine4PilotTimetable(nationwidePack));
 
   const incheonNow = new Date(Math.max(Date.parse(incheonLine1.capturedAt), Date.parse(incheonLine2.capturedAt)) + 1000);
-  const materializedFixture = materializeIncheonTimetable({
+  let materializedFixture = materializeIncheonTimetable({
     baseFixture: nationwideFixture,
     topologySnapshot: { ...incheonTopology, snapshotId: incheonTopologySnapshotId },
     timetableSnapshots: { 1: incheonLine1, 2: incheonLine2 },
     inventory: sourceInventory,
     now: incheonNow,
   });
+
+  if (incheonAccessibility) {
+    materializedFixture = rematerializeIncheonAccessibilityIntoFixture({
+      materializedFixture,
+      incheonAccessibility,
+      incheonTopology,
+      incheonTopologySnapshotId,
+      sourceInventory,
+      evaluatedAt,
+    });
+  }
 
   const finalPack = materializedFixture.packs[0];
 
@@ -2788,7 +2870,7 @@ export async function prepareNationwideCandidate({
     read, targets, fanIn, snapshots, basePackBytes, overridesBytes, baseFixture, pack,
     sourceInventory, freshnessPolicy, molitAdmission, molitTransferMeta, molitTransferFreshUntil,
     molitRows, seoulTransferHead, seoulTransferCapturedAt, inputSnapshots,
-    incheonTopology, incheonLine1, incheonLine2, busanAccessibility, daeguAccessibility,
+    incheonTopology, incheonLine1, incheonLine2, incheonAccessibility, busanAccessibility, daeguAccessibility,
     daejeonAccessibility, gwangjuAccessibility, transferMetrics, busanTransfer, kricConvenience,
     busanTimetable, daeguTimetable1, daeguTimetable2, daeguTimetable3, daejeonTimetable, daejeonRetainedRecords,
     gwangjuTimetable, gwangjuRetainedRecords, capitalTimetable, korailTimetable,
@@ -2812,7 +2894,7 @@ export async function prepareNationwideCandidate({
     baseFixture, targets, stationPathwayNodes, stationPathwayEdges, transferRules,
     outOfStationTransferLinks, rides, incheonTopology,
     incheonTopologySnapshotId: inputSnapshots.incheonTopology.snapshotId,
-    incheonLine1, incheonLine2, capitalTimetable, korailTimetable, stationLinesTimetable,
+    incheonLine1, incheonLine2, incheonAccessibility, capitalTimetable, korailTimetable, stationLinesTimetable,
     daegyeongTimetable, sourceInventory, snapshots, evaluatedAt: fanIn.evaluatedAt,
   });
 

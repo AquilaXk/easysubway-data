@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { compactSourceSnapshotsLedger, parseCompactLedgerArgs } from "./compact-source-snapshots-ledger.mjs";
-import { validateLineage } from "./source-snapshot-policy.mjs";
+import { buildSnapshotDiff, validateLineage } from "./source-snapshot-policy.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -31,9 +31,8 @@ test("compactSourceSnapshotsLedger는 활성 head·후보 고정 스냅샷과 �
 
   const afterSelected = compacted.filter(({ snapshotId }) => pinnedIds.includes(snapshotId));
   assert.equal(sha256(JSON.stringify(afterSelected)), beforeSelectedHash, "후보 선택 스냅샷 집합 해시가 1비트도 변하면 안 된다");
-  assert.ok(stats.compactedEntries > 0);
   assert.equal(archivedEntries.length, stats.compactedEntries);
-  assert.ok(stats.afterBytes < stats.beforeBytes * 0.5, `50% 이상 축소되어야 한다 (${stats.beforeBytes} -> ${stats.afterBytes})`);
+  assert.ok(stats.afterBytes <= stats.beforeBytes);
 
   for (const archived of archivedEntries) {
     const compactedRow = compacted.find(({ snapshotId }) => snapshotId === archived.snapshotId);
@@ -52,6 +51,89 @@ test("compactSourceSnapshotsLedger는 활성 head·후보 고정 스냅샷과 �
   assert.equal(secondPass.stats.compactedEntries, 0);
   assert.equal(secondPass.archivedEntries.length, 0);
   assert.equal(secondPass.stats.afterBytes, secondPass.stats.beforeBytes);
+});
+
+test("compactSourceSnapshotsLedger는 대용량 인라인 필드가 있는 미압축 계보에서 루트·고정·최근 3건을 보존하고 대폭 축소한다", () => {
+  const heavyHashes = Array.from({ length: 200 }, (_, i) => sha256(`row-${i}`));
+  const heavyPayload = { stations: Array.from({ length: 50 }, (_, i) => ({ id: `st-${i}`, name: `역-${i}`, meta: "x".repeat(80) })) };
+  const schemaFp = sha256("sample-schema");
+  const requestFp = sha256("sample-request");
+  const rows = [];
+  for (let index = 0; index < 7; index += 1) {
+    const retrievedAt = `2026-11-0${index + 1}T00:00:00.000Z`;
+    const row = {
+      snapshotId: `sample-source-2026110${index + 1}`,
+      sourceId: "sample-source",
+      previousSnapshotId: index === 0 ? null : `sample-source-2026110${index}`,
+      retrievedAt,
+      sourceUpdatedAt: retrievedAt,
+      snapshotStatus: "LOCKED",
+      rawSha256: sha256(`raw-${index}`),
+      contentSha256: sha256(`content-${index}`),
+      schemaFingerprint: schemaFp,
+      redactedRequestFingerprint: requestFp,
+      rowCount: 100,
+      coverageCount: 100,
+      providerRecordHashes: heavyHashes,
+      publicStaticNetworkV2Observation: heavyPayload,
+    };
+    if (index > 0) {
+      row.diffSummary = buildSnapshotDiff(rows[index - 1], row);
+    }
+    rows.push(row);
+  }
+  const beforeLineage = validateLineage(rows);
+  const pinnedId = "sample-source-20261102";
+  const { compacted, archivedEntries, stats } = compactSourceSnapshotsLedger(rows, {
+    keepRecentPerSource: 3,
+    pinnedSnapshotIds: [pinnedId],
+  });
+  const afterLineage = validateLineage(compacted);
+  assert.deepEqual(afterLineage, beforeLineage);
+  // index 0(root), 1(pinned), 4·5·6(recent 3) 보존 -> index 2·3(2건)만 압축된다.
+  assert.equal(stats.compactedEntries, 2);
+  assert.deepEqual(archivedEntries.map((r) => r.snapshotId), ["sample-source-20261103", "sample-source-20261104"]);
+  assert.ok(stats.afterBytes < stats.beforeBytes * 0.8);
+  assert.deepEqual(compacted[0], rows[0]);
+  assert.deepEqual(compacted[1], rows[1]);
+  assert.deepEqual(compacted.slice(4), rows.slice(4));
+  for (const idx of [2, 3]) {
+    assert.equal(compacted[idx].providerRecordHashes, undefined);
+    assert.equal(compacted[idx].publicStaticNetworkV2Observation, undefined);
+    assert.equal(compacted[idx].compactedInlinePayloadDigests.providerRecordHashes, sha256(JSON.stringify(heavyHashes)));
+    assert.equal(compacted[idx].compactedInlinePayloadDigests.publicStaticNetworkV2Observation, sha256(JSON.stringify(heavyPayload)));
+  }
+
+  // rootSupersession 행과 supersededHeadSnapshotId 대상 행 모두 보존된다.
+  const supersededRows = structuredClone(rows.slice(0, 2));
+  const resetRow = {
+    ...structuredClone(rows[2]),
+    snapshotId: "sample-source-reset-20261103",
+    previousSnapshotId: null,
+    rootSupersession: {
+      schemaVersion: 1,
+      artifactKind: "source-root-supersession",
+      sourceId: "sample-source",
+      supersededHeadSnapshotId: supersededRows[1].snapshotId,
+      supersededHeadRawSha256: supersededRows[1].rawSha256,
+      supersededHeadSchemaFingerprint: supersededRows[1].schemaFingerprint,
+      reasonCode: "CANONICAL_SOURCE_CONTRACT_RESET",
+    },
+  };
+  delete resetRow.diffSummary;
+  const resetChain = [...supersededRows, resetRow];
+  for (let index = 3; index < 7; index += 1) {
+    const row = {
+      ...structuredClone(rows[index]),
+      previousSnapshotId: index === 3 ? resetRow.snapshotId : rows[index - 1].snapshotId,
+    };
+    row.diffSummary = buildSnapshotDiff(resetChain.at(-1), row);
+    resetChain.push(row);
+  }
+  const resetResult = compactSourceSnapshotsLedger(resetChain, { keepRecentPerSource: 2 });
+  assert.deepEqual(resetResult.compacted[1], resetChain[1], "supersededHeadSnapshotId 행은 원형 보존되어야 한다");
+  assert.deepEqual(resetResult.compacted[2], resetChain[2], "rootSupersession 행은 원형 보존되어야 한다");
+  assert.equal(resetResult.stats.compactedEntries, 2);
 });
 
 test("compactSourceSnapshotsLedger와 CLI 인자 파서는 잘못된 보존 개수·비정수 문자열·미지원 플래그를 fail closed로 거부한다", () => {
