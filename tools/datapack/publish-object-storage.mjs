@@ -12,13 +12,17 @@ const emptySha256 = sha256(Buffer.alloc(0));
 const CURRENT_LIVE_CHAIN_OCI_PAR = /^https:\/\/objectstorage\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.oraclecloud\.com\/p\/[^\/?#\s]+\/n\/axvym6vk8g7i\/b\/easysubway-datapacks\/o\/?$/u;
 const OCI_PAR_REQUEST_TIMEOUT_MS = 20_000;
 const OCI_PAR_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const OCI_PAR_ERROR_RESPONSE_MAX_BYTES = 64 * 1024;
 const OCI_PAR_EXPECT_CONTINUE_THRESHOLD_BYTES = 64 * 1024;
 const OCI_PAR_EXPECT_CONTINUE_WAIT_MS = 1_000;
+const OCI_PAR_WRITE_CHUNK_BYTES = 64 * 1024;
 const OCI_PAR_MIN_TRANSFER_BYTES_PER_SECOND = 500_000;
 const LATE_WRITE_SOCKET_ERROR_CODES = new Set(["EPIPE", "ECONNRESET", "ERR_STREAM_DESTROYED"]);
 
 function boundedOciParTimeoutMs(bodyBytes = 0, maxResponseBytes = 0) {
-  const transferBytes = Math.max(bodyBytes, maxResponseBytes);
+  const safeBody = Number.isFinite(bodyBytes) && bodyBytes > 0 ? bodyBytes : 0;
+  const safeResponse = Number.isFinite(maxResponseBytes) && maxResponseBytes > 0 ? maxResponseBytes : 0;
+  const transferBytes = Math.max(safeBody, safeResponse);
   if (transferBytes <= 1_000_000) return OCI_PAR_REQUEST_TIMEOUT_MS;
   return OCI_PAR_REQUEST_TIMEOUT_MS + Math.ceil((transferBytes / OCI_PAR_MIN_TRANSFER_BYTES_PER_SECOND) * 1_000);
 }
@@ -367,19 +371,36 @@ export function preauthenticatedObjectStorageClient(baseUrl, { includeErrorBody 
       }
     },
     putObjectIfAbsent: async (key, bytes, step) => {
-      const response = await boundedRequest({
-        url: preauthObjectUrl(baseUrl, key),
-        method: "PUT",
-        body: bytes,
-        headers: {
-          "content-length": String(bytes.length),
-          "content-type": contentTypeForKey(key),
-          "cache-control": cacheControlForKey(key),
-          "if-none-match": "*",
-          "opc-meta-sha256": step.sha256,
-          "opc-meta-size-bytes": String(step.sizeBytes),
-        },
-      });
+      const url = preauthObjectUrl(baseUrl, key);
+      let response;
+      try {
+        response = await boundedRequest({
+          url,
+          method: "PUT",
+          body: bytes,
+          headers: {
+            "content-length": String(bytes.length),
+            "content-type": contentTypeForKey(key),
+            "cache-control": cacheControlForKey(key),
+            "if-none-match": "*",
+            "opc-meta-sha256": step.sha256,
+            "opc-meta-size-bytes": String(step.sizeBytes),
+          },
+        });
+      } catch (error) {
+        if (!LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code)) throw error;
+        // RFC 7230 §6.6: 대용량 조건부 PUT 중 서버가 412와 함께 연결을 닫아 TCP RST가 먼저 도착하면
+        // 412 대신 EPIPE/ECONNRESET이 날 수 있다. 객체가 이미 존재함이 확인될 때만 412(false)로 판정하고
+        // 부재(404)·조회 실패 시에는 원래 네트워크 오류를 그대로 던진다(fail closed).
+        const probe = await boundedRequest({
+          url,
+          method: "GET",
+          body: Buffer.alloc(0),
+          maxResponseBytes: step?.sizeBytes ?? bytes.length,
+        }).catch(() => null);
+        if (probe && probe.statusCode >= 200 && probe.statusCode < 300) return false;
+        throw error;
+      }
       if (response.statusCode === 412) return false;
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw new Error(`${key} conditional PUT failed with HTTP ${response.statusCode}${failureSuffix(response.body)}`);
@@ -482,7 +503,11 @@ async function signedRequest(options) {
 
 async function unsignedRequest(options) {
   const transport = options.url.protocol === "https:" ? https : http;
-  const body = options.body ?? Buffer.alloc(0);
+  const body = Buffer.isBuffer(options.body)
+    ? options.body
+    : options.body != null
+      ? Buffer.from(options.body)
+      : Buffer.alloc(0);
   const hasBody = options.method !== "HEAD" && body.length > 0;
   const rawHeaders = { ...(options.headers ?? {}) };
   const hasExpect = Object.keys(rawHeaders).some((key) => key.toLowerCase() === "expect");
@@ -493,29 +518,41 @@ async function unsignedRequest(options) {
     let responseSize = 0;
     let settled = false;
     let responseReceived = false;
-    let bodyFlushed = false;
+    let bodyStarted = false;
+    let bodyFinished = !hasBody;
     let continueTimer = null;
+    let continueImmediate = null;
     let attachedSocket = null;
     let onSocketError = null;
-    const clearContinueTimer = () => {
+    let onSocketClose = null;
+    let request = null;
+    const clearTimers = () => {
       if (continueTimer !== null) {
         clearTimeout(continueTimer);
         continueTimer = null;
       }
-    };
-    const detachSocketError = () => {
-      if (attachedSocket && onSocketError) {
-        attachedSocket.off("error", onSocketError);
-        onSocketError = null;
+      if (continueImmediate !== null) {
+        clearImmediate(continueImmediate);
+        continueImmediate = null;
       }
     };
+    const detachSocketListeners = () => {
+      if (!attachedSocket) return;
+      if (onSocketError) attachedSocket.off("error", onSocketError);
+      if (onSocketClose) attachedSocket.off("close", onSocketClose);
+      attachedSocket = null;
+      onSocketError = null;
+      onSocketClose = null;
+    };
     const fail = (error) => {
-      clearContinueTimer();
+      clearTimers();
       if (settled) return;
       settled = true;
+      if (request && !request.destroyed) request.destroy();
+      if (attachedSocket?.closed) detachSocketListeners();
       reject(error);
     };
-    const request = transport.request(
+    request = transport.request(
       options.url,
       {
         method: options.method,
@@ -523,26 +560,37 @@ async function unsignedRequest(options) {
       },
       (response) => {
         responseReceived = true;
-        clearContinueTimer();
+        clearTimers();
+        const isSuccess = response.statusCode >= 200 && response.statusCode < 300;
+        const responseByteLimit = isSuccess ? options.maxResponseBytes : OCI_PAR_ERROR_RESPONSE_MAX_BYTES;
         response.on("data", (chunk) => {
           responseSize += chunk.length;
-          if (responseSize > options.maxResponseBytes) {
+          if (responseSize > responseByteLimit) {
             response.destroy(new Error("OCI PAR response exceeds bounded size"));
             return;
           }
           chunks.push(chunk);
         });
         response.on("error", fail);
+        response.on("close", () => {
+          if (!settled && !response.complete) {
+            fail(new Error("OCI PAR response aborted before completion"));
+          }
+        });
         response.on("end", () => {
           if (settled) return;
+          if (!response.complete) {
+            fail(new Error("OCI PAR response truncated before completion"));
+            return;
+          }
           settled = true;
           response.body = Buffer.concat(chunks);
-          // 서버가 본문 전송 전·중간에 조기 응답(예: conditional PUT 412)을 돌려주면 쓰기를 멈추고
-          // 반쯤 쓴 소켓이 keep-alive 풀에 돌아가지 않게 닫는다. 후속 TLSSocket EPIPE는 onSocketError가 흡수한다.
-          if (hasBody && (!bodyFlushed || !request.writableFinished)) {
+          // 본문 미완료 조기 응답이나 오류 응답(>=400)은 반쯤 쓴 소켓이 keep-alive 풀에 돌아가지 않게 닫고,
+          // 후속 TLSSocket EPIPE는 소켓이 닫힐 때까지 onSocketError가 흡수한다.
+          if (hasBody && (!bodyFinished || !request.writableFinished || response.statusCode >= 400)) {
             request.destroy();
           } else {
-            detachSocketError();
+            detachSocketListeners();
           }
           resolve(response);
         });
@@ -550,37 +598,63 @@ async function unsignedRequest(options) {
     );
     if (hasBody) {
       request.on("socket", (socket) => {
+        detachSocketListeners();
         attachedSocket = socket;
         onSocketError = (error) => {
-          if (LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code) && (settled || responseReceived)) {
+          if (settled) {
             if (!socket.destroyed) socket.destroy();
+            return;
+          }
+          if (responseReceived && LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code)) {
             return;
           }
           fail(error);
         };
+        onSocketClose = () => {
+          detachSocketListeners();
+        };
         socket.on("error", onSocketError);
-        socket.once("close", detachSocketError);
+        socket.once("close", onSocketClose);
       });
     }
     request.setTimeout(options.timeoutMs, () => request.destroy(new Error("OCI PAR request timed out")));
     request.on("error", (error) => {
-      if (responseReceived && LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code)) return;
+      if ((settled || responseReceived) && LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code)) return;
       fail(error);
     });
-    const flushBody = () => {
-      clearContinueTimer();
-      if (bodyFlushed || settled || responseReceived || request.destroyed) return;
-      bodyFlushed = true;
-      request.write(body);
+    let offset = 0;
+    const pumpBody = () => {
+      while (offset < body.length) {
+        if (settled || responseReceived || request.destroyed) return;
+        const end = Math.min(offset + OCI_PAR_WRITE_CHUNK_BYTES, body.length);
+        const chunk = body.subarray(offset, end);
+        offset = end;
+        if (!request.write(chunk)) {
+          request.once("drain", pumpBody);
+          return;
+        }
+      }
+      if (settled || responseReceived || request.destroyed) return;
+      bodyFinished = true;
       request.end();
+    };
+    const startBody = () => {
+      clearTimers();
+      if (bodyStarted || settled || responseReceived || request.destroyed) return;
+      bodyStarted = true;
+      pumpBody();
     };
     if (!hasBody) {
       request.end();
     } else if (useExpectContinue) {
-      request.once("continue", flushBody);
-      continueTimer = setTimeout(flushBody, OCI_PAR_EXPECT_CONTINUE_WAIT_MS);
+      request.once("continue", () => {
+        clearTimers();
+        // 100 Continue 직후 같은 패킷에 실린 조기 412 응답이 파싱될 틈을 준 뒤 본문을 보낸다.
+        continueImmediate = setImmediate(startBody);
+      });
+      continueTimer = setTimeout(startBody, OCI_PAR_EXPECT_CONTINUE_WAIT_MS);
     } else {
-      flushBody();
+      startBody();
     }
   });
 }

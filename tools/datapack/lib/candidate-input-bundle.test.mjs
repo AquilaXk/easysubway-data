@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +18,7 @@ import {
   parseCandidateInputManifest,
   publishCandidateInputObjects,
 } from "./candidate-input-bundle.mjs";
+import { preauthenticatedObjectStorageClient } from "../publish-object-storage.mjs";
 import { sha256 } from "../../lib/hash.mjs";
 
 // #942: 후보가 만들어질 때 읽은 입력 바이트를 경로·sha256 매니페스트로 고정하고, 바이트는 OCI 공개 읽기 경로에서 받는다.
@@ -252,4 +254,50 @@ test("받은 고정 바이트는 sha256 이름의 디스크 캐시에 두고, �
   assert.deepEqual(await createCandidateInputReader(options)(entry.path), pinned);
   assert.equal(fetched, 2);
   assert.deepEqual(await readFile(path.join(cacheDirectory, entry.sha256)), pinned);
+});
+
+test("실제 OCI PAR 클라이언트와 결합한 발행은 404 JSON 오류 본문이 소용량 파일보다 커도 정상 업로드한다", async (t) => {
+  const manifest = await recordedManifest();
+  const stored = new Map();
+  const server = createServer((req, res) => {
+    const key = decodeURIComponent(req.url.replace(/^\//u, ""));
+    if (req.method === "GET") {
+      if (!stored.has(key)) {
+        const oci404 = JSON.stringify({
+          code: "ObjectNotFound",
+          message: `The object '${key}' was not found in the bucket 'easysubway-datapacks'`,
+        });
+        res.writeHead(404, { "content-type": "application/json", "content-length": String(Buffer.byteLength(oci404)) });
+        res.end(oci404);
+        return;
+      }
+      const body = stored.get(key);
+      res.writeHead(200, { "content-length": String(body.length) });
+      res.end(body);
+      return;
+    }
+    if (req.method === "PUT") {
+      if (req.headers["if-none-match"] === "*" && stored.has(key)) {
+        res.writeHead(412, { "content-length": "0" });
+        res.end();
+        return;
+      }
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        stored.set(key, Buffer.concat(chunks));
+        res.writeHead(200, { "content-length": "0" });
+        res.end();
+      });
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+
+  const client = preauthenticatedObjectStorageClient(new URL(`http://127.0.0.1:${server.address().port}/`), {
+    includeErrorBody: false,
+  });
+  const readLocal = async (relative) => files.get(relative);
+  assert.deepEqual(await publishCandidateInputObjects({ manifest, readLocal, client }), { uploaded: 2, verifiedExisting: 0 });
+  assert.deepEqual(await publishCandidateInputObjects({ manifest, readLocal, client }), { uploaded: 0, verifiedExisting: 2 });
 });

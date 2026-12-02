@@ -580,8 +580,103 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
   assert.equal(sawExpectContinue, true);
   assert.equal(receivedBodyBytes, 0);
 
-  // 2) 실제 TLS(TLSSocket) 서버가 100-continue 뒤 본문 수신 도중 412를 돌려주고 연결을 닫아도
-  //    미처리 TLSSocket EPIPE 예외로 프로세스가 죽지 않고 false로 정상 종료해야 한다.
+  // 2) 소용량 객체(50B)에 대한 GET 404가 OCI 190B JSON 오류 본문을 돌려줘도 크기 초과 오류가 아니라 { exists: false }여야 한다.
+  //    반대로 200 OK가 maxResponseBytes를 넘거나 non-2xx 오류 본문이 64 KiB를 넘으면 fail-closed로 거부해야 한다.
+  const oci404Body = JSON.stringify({
+    code: "ObjectNotFound",
+    message: `The object 'candidate-inputs/sha256/${"0".repeat(64)}' was not found in the bucket 'easysubway-datapacks'`,
+  });
+  const boundServer = createServer((req, res) => {
+    if (req.url === "/small-missing") {
+      res.writeHead(404, { "content-type": "application/json", "content-length": String(Buffer.byteLength(oci404Body)) });
+      res.end(oci404Body);
+      return;
+    }
+    if (req.url === "/small-oversized-200") {
+      const oversize = Buffer.alloc(128, 0x78);
+      res.writeHead(200, { "content-length": String(oversize.length) });
+      res.end(oversize);
+      return;
+    }
+    if (req.url === "/huge-error-404") {
+      const huge = Buffer.alloc(70 * 1024, 0x65);
+      res.writeHead(404, { "content-length": String(huge.length) });
+      res.end(huge);
+      return;
+    }
+    if (req.url === "/truncated-200") {
+      res.writeHead(200, { "content-length": "10000" });
+      res.write("partial");
+      setTimeout(() => res.socket.destroy(), 20);
+      return;
+    }
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-length": "0" });
+      res.end();
+    });
+  });
+  await new Promise((resolve) => boundServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => boundServer.close());
+  const boundClient = preauthenticatedObjectStorageClient(new URL(`http://127.0.0.1:${boundServer.address().port}/`), {
+    includeErrorBody: false,
+  });
+  assert.deepEqual(await boundClient.readObject("small-missing", { maxResponseBytes: 50 }), { exists: false });
+  await assert.rejects(
+    () => boundClient.readObject("small-oversized-200", { maxResponseBytes: 50 }),
+    /OCI PAR response exceeds bounded size/,
+  );
+  await assert.rejects(
+    () => boundClient.readObject("huge-error-404", { maxResponseBytes: 50 }),
+    /OCI PAR response exceeds bounded size/,
+  );
+  await assert.rejects(
+    () => boundClient.readObject("truncated-200", { maxResponseBytes: 10_000 }),
+    /aborted|truncated|ECONNRESET/u,
+  );
+
+  // 3) keep-alive 소켓에서 15회 연속 PUT을 수행해도 소켓 close 리스너 누수 경고가 발생하지 않는다.
+  const leakWarnings = [];
+  const onWarning = (warning) => { leakWarnings.push(warning.message); };
+  process.on("warning", onWarning);
+  t.after(() => process.off("warning", onWarning));
+  const smallPut = Buffer.alloc(1024, 0x44);
+  for (let i = 0; i < 15; i += 1) {
+    assert.equal(
+      await boundClient.putObjectIfAbsent(`ka-${i}`, smallPut, { sha256: sha256(smallPut), sizeBytes: smallPut.length }),
+      true,
+    );
+  }
+  assert.deepEqual(leakWarnings, [], "keep-alive 재사용 소켓에 리스너가 누적되면 안 된다");
+
+  // 4) Expect: 100-continue를 무시하는 서버에서도 1초 대기 폴백 뒤 본문을 정상 전송한다.
+  let noContinueBytes = 0;
+  const noContinueServer = createServer();
+  noContinueServer.on("checkContinue", (req, res) => {
+    req.on("data", (chunk) => { noContinueBytes += chunk.length; });
+    req.on("end", () => {
+      res.writeHead(200, { "content-length": "0" });
+      res.end();
+    });
+  });
+  await new Promise((resolve) => noContinueServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => noContinueServer.close());
+  const noContinueClient = preauthenticatedObjectStorageClient(
+    new URL(`http://127.0.0.1:${noContinueServer.address().port}/`),
+    { includeErrorBody: false },
+  );
+  const fallbackPayload = Buffer.alloc(128 * 1024, 0x45);
+  assert.equal(
+    await noContinueClient.putObjectIfAbsent("candidate-inputs/sha256/fallback", fallbackPayload, {
+      sha256: sha256(fallbackPayload),
+      sizeBytes: fallbackPayload.length,
+    }),
+    true,
+  );
+  assert.equal(noContinueBytes, fallbackPayload.length);
+
+  // 5) 실제 TLS(TLSSocket) 서버가 100-continue 직후 즉시 412를 돌려주거나 본문 일부 수신 중 412+본문을 돌려주고 연결을 닫아도
+  //    반복 호출에서 write ECONNRESET·미처리 TLSSocket EPIPE 예외 없이 모두 false로 정상 종료해야 한다.
   const certDir = await mkdtemp(path.join(tmpdir(), "publish-tls-epipe-"));
   t.after(() => rm(certDir, { recursive: true, force: true }));
   const keyPath = path.join(certDir, "key.pem");
@@ -592,7 +687,30 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
     "-addext", "subjectAltName=IP:127.0.0.1",
   ]);
   const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+  const existingBody = Buffer.alloc(4 * 1024 * 1024, 0x42);
   const httpsServer = createHttpsServer({ key, cert }, (req, res) => {
+    if (req.url?.includes("/drop-missing")) {
+      if (req.method === "GET") {
+        res.writeHead(404, { "content-length": "0" });
+        res.end();
+        return;
+      }
+      req.once("data", () => req.socket.destroy());
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-length": String(existingBody.length) });
+      res.end(existingBody);
+      return;
+    }
+    if (req.url?.includes("/mid-")) {
+      req.once("data", () => {
+        const errBody = "{\"code\":\"IfNoneMatchFailed\",\"status\":412}";
+        res.writeHead(412, { connection: "close", "content-length": String(Buffer.byteLength(errBody)) });
+        res.end(errBody);
+      });
+      return;
+    }
     res.writeHead(412, { connection: "close", "content-length": "0" });
     res.end();
   });
@@ -604,12 +722,29 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
     import { preauthenticatedObjectStorageClient } from ${JSON.stringify(moduleUrl)};
     const body = Buffer.alloc(4 * 1024 * 1024, 0x42);
     const client = preauthenticatedObjectStorageClient(new URL(process.env.TEST_HTTPS_URL), { includeErrorBody: false });
-    const created = await client.putObjectIfAbsent("candidate-inputs/sha256/race", body, {
-      sha256: "a".repeat(64),
-      sizeBytes: body.length,
-    });
+    const immediateResults = [];
+    const midUploadResults = [];
+    for (let i = 0; i < 10; i += 1) {
+      immediateResults.push(await client.putObjectIfAbsent("candidate-inputs/sha256/race-" + i, body, {
+        sha256: "a".repeat(64),
+        sizeBytes: body.length,
+      }));
+      midUploadResults.push(await client.putObjectIfAbsent("candidate-inputs/sha256/mid-" + i, body, {
+        sha256: "a".repeat(64),
+        sizeBytes: body.length,
+      }));
+    }
+    let missingDropError = null;
+    try {
+      await client.putObjectIfAbsent("candidate-inputs/sha256/drop-missing", body, {
+        sha256: "a".repeat(64),
+        sizeBytes: body.length,
+      });
+    } catch (error) {
+      missingDropError = error?.code ?? error?.message ?? "UNKNOWN";
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
-    process.stdout.write(JSON.stringify({ created }));
+    process.stdout.write(JSON.stringify({ immediateResults, midUploadResults, missingDropError }));
   `;
   const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "--eval", probe], {
     env: {
@@ -618,5 +753,8 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
       TEST_HTTPS_URL: `https://127.0.0.1:${httpsServer.address().port}/`,
     },
   });
-  assert.deepEqual(JSON.parse(stdout), { created: false });
+  const parsed = JSON.parse(stdout);
+  assert.deepEqual(parsed.immediateResults, Array(10).fill(false));
+  assert.deepEqual(parsed.midUploadResults, Array(10).fill(false));
+  assert.match(String(parsed.missingDropError), /ECONNRESET|EPIPE/u, "객체가 실제로 없는 네트워크 단절은 fail-closed로 오류를 던져야 한다");
 });

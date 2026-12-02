@@ -13,7 +13,7 @@ import { sha256 } from "../lib/hash.mjs";
 
 // #942: PR CI(required-pr)는 커밋된 전국 후보의 내부 pin 일관성만 검사한다.
 // 후보가 읽은 입력은 매니페스트가 sha256으로 고정하고, 그 바이트로 fan-in·spec 결속을 다시 계산한다.
-// 고정 입력이 지금 작업 트리와 같은지(currency)는 release-pin-drift.test.mjs(deterministic-release)가 RC·publish에서 검사한다.
+// 고정 입력이 지금 작업 트리와 같은지(currency)는 release-pin-drift.test.mjs(release-candidate-currency)가 release-candidate에서 검사한다.
 const root = path.resolve(import.meta.dirname, "../..");
 const FAN_IN_PATH = "tools/datapack/release/current-five-region-source-fan-in.json";
 const BUILD_SPEC_PATH = "tools/datapack/release/candidate-build-spec.json";

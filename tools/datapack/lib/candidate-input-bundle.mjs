@@ -7,7 +7,7 @@ import { sha256 } from "../../lib/hash.mjs";
 // #942: 전국 후보가 만들어질 때 읽은 저장소 입력을 경로·sha256 매니페스트로 고정한다.
 // 바이트는 저장소에 다시 커밋하지 않고 OCI에 content-addressed 객체로 둔다(#870 항목 3).
 // PR CI는 이 매니페스트로 후보 내부 일관성을 검사하고, 고정 입력이 현재 작업 트리와 같은지(currency)는
-// RC·publish 게이트(deterministic-release)가 검사한다.
+// release-candidate 게이트(release-candidate-currency)가 검사한다.
 export const CANDIDATE_INPUT_MANIFEST_PATH = "tools/datapack/release/nationwide-candidate-input-manifest.json";
 export const CANDIDATE_INPUT_OBJECT_PREFIX = "candidate-inputs/sha256/";
 // 공개 읽기 경로 받기 정책: 시도 3회, 시도 사이 1초·2초 대기. 시도마다 제한 시간은 30초 + 최저 1MB/s로 그 크기를 받는 데

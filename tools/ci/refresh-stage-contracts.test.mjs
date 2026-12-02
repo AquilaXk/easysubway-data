@@ -1079,6 +1079,11 @@ function incheonAccessibilityReplayMutations({
     schemaVersion: 1, sourceId: INCHEON_ACC_ID, snapshotId: newSnapshot.snapshotId, previousSnapshotId: oldSnapshot.snapshotId,
     retrievedAt: newSnapshot.capturedAt, sourceUpdatedAt: null, rowCount: 71, coverageCount: 71,
     rawSha256: newSnapshot.rawSha256, contentSha256: newSnapshot.contentSha256,
+    claimBindingsSha256: newSnapshot.claimBindingsSha256,
+    rawReceipt: {
+      snapshotFileSha256: sha256(newSnapshotText),
+      snapshotRawSha256: newSnapshot.rawSha256,
+    },
     schemaFingerprint: newSnapshot.schemaFingerprint, redactedRequestFingerprint: "e".repeat(64),
   };
   const newLedgerRow = { ...newLedgerRowBase, diffSummary: buildSnapshotDiff(oldLedgerRow, newLedgerRowBase) };
@@ -1168,6 +1173,16 @@ test("인천 접근성 후속 반영 반증: 행 내용·계보·등록 증거·
     },
     "원장 계보 head가 등록 증거와 다름": {
       ledgerMutate: (ledger) => { ledger.pop(); },
+    },
+    "원장 head 행 contentSha256이 등록 증거와 다름": {
+      ledgerMutate: (ledger) => { ledger.at(-1).contentSha256 = "0".repeat(64); },
+    },
+    "원장 head 행 rawReceipt snapshotFileSha256이 등록 증거와 다름": {
+      ledgerMutate: (ledger) => { ledger.at(-1).rawReceipt.snapshotFileSha256 = "0".repeat(64); },
+    },
+    "registrationEvidence snapshotId 경로 탈출 형식": {
+      baseInventoryMutate: (inv) => { inv.sources.find(({ id }) => id === INCHEON_ACC_ID).registrationEvidence.snapshotId = "../source-inventory"; },
+      inventory: (inv) => { inv.sources.find(({ id }) => id === INCHEON_ACC_ID).registrationEvidence.snapshotId = "../source-inventory"; },
     },
   };
   for (const [label, opts] of Object.entries(tamperedCases)) {

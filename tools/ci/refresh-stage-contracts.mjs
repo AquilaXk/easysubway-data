@@ -443,6 +443,7 @@ const PACK_TIME_KEYS = Object.freeze(["updatedAt", "lastVerifiedAt", "reviewedAt
 // #1062: pack이 입력 파일을 따라 옮기는 KRIC·서울 증거 행. 표(pack) -> 입력 파일의 같은 신원 행 목록.
 const FOLLOW_SOURCE_IDS = Object.freeze([KRIC_SOURCE_ID, "seoul-metro-accessibility"]);
 const INCHEON_ACCESSIBILITY_SOURCE_ID = "incheon-transit-accessibility";
+const INCHEON_ACCESSIBILITY_SNAPSHOT_ID = /^incheon-transit-accessibility-\d{8}T\d{9}Z$/u;
 const FOLLOW_INVENTORY_SOURCE_IDS = Object.freeze([...FOLLOW_SOURCE_IDS, "molit-urban-rail-full-route", "kric-subway-timetable"]);
 const FOLLOW_TABLES = Object.freeze({ facilities: "facilityRows", networkEdges: "routeEdges", stationFacilityEvidence: "accessibilityStatusEvidence" });
 const FOLLOW_ROW_KEYS = Object.freeze(["sourceSnapshotId", "verifiedAt", "retrievedAt", "lastVerifiedAt", "evidenceHash"]);
@@ -466,7 +467,7 @@ async function loadIncheonAccessibilityFollow({ files, baseInventory, headInvent
     }
     const registration = baseEntry.registrationEvidence;
     if (!isObject(registration) || registration.sourceId !== INCHEON_ACCESSIBILITY_SOURCE_ID
-      || typeof registration.snapshotId !== "string" || typeof registration.capturedAt !== "string"
+      || !INCHEON_ACCESSIBILITY_SNAPSHOT_ID.test(registration.snapshotId ?? "") || typeof registration.capturedAt !== "string"
       || !HEX64.test(registration.snapshotFileSha256 ?? "") || !HEX64.test(registration.contentSha256 ?? "")
       || !HEX64.test(registration.snapshotRawSha256 ?? "") || !HEX64.test(registration.claimBindingsSha256 ?? "")) {
       throw new Error("base inventory의 incheon-transit-accessibility registrationEvidence가 유효하지 않다");
@@ -476,6 +477,15 @@ async function loadIncheonAccessibilityFollow({ files, baseInventory, headInvent
     const { headsBySource, chainsBySource } = validateLineage(incheonRows);
     if (headsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID] !== registration.snapshotId) {
       throw new Error(`incheon-transit-accessibility 등록 증거(${registration.snapshotId})가 원장 head(${String(headsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID])})와 다르다`);
+    }
+    const headLedgerRow = incheonRows.find((row) => row.snapshotId === registration.snapshotId);
+    if (!isObject(headLedgerRow)
+      || headLedgerRow.retrievedAt !== registration.capturedAt
+      || headLedgerRow.contentSha256 !== registration.contentSha256
+      || headLedgerRow.claimBindingsSha256 !== registration.claimBindingsSha256
+      || headLedgerRow.rawReceipt?.snapshotFileSha256 !== registration.snapshotFileSha256
+      || headLedgerRow.rawReceipt?.snapshotRawSha256 !== registration.snapshotRawSha256) {
+      throw new Error("원장 head 행의 신원이 base inventory 등록 증거와 다르다");
     }
     const lineage = new Map(chainsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID].map((snapshotId, index) => [snapshotId, { index }]));
     const snapshotPath = `${SNAPSHOT_DIR}/${registration.snapshotId}.json`;
@@ -508,28 +518,21 @@ async function loadIncheonAccessibilityFollow({ files, baseInventory, headInvent
  * 읽지 못해도 던지지 않는다. 근거가 필요한 행이 실제로 바뀌었을 때만 그 사유가 위반이 된다(바뀌지 않은 갱신은 이 근거를 보지 않는다).
  */
 async function loadFollowContext({ files, baseInventory, headInventory, baseSha }) {
-  let ledgerText = null;
+  let ledger = null;
   let ledgerError = null;
   try {
     const [treeLedger, baseLedger] = [await files.readTree(LEDGER_PATH), await files.readBase(baseSha, LEDGER_PATH)];
     if (treeLedger !== baseLedger) throw new Error(`head의 원장이 base와 다르다(${LEDGER_PATH})`);
-    ledgerText = treeLedger;
+    const parsedLedger = JSON.parse(treeLedger);
+    if (!Array.isArray(parsedLedger)) throw new Error("원장의 형식이 다르다");
+    ledger = parsedLedger;
   } catch (error) {
     ledgerError = error;
   }
 
-  let incheonAccessibility;
-  if (ledgerError !== null) {
-    incheonAccessibility = { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(ledgerError)}` };
-  } else {
-    try {
-      const ledger = JSON.parse(ledgerText);
-      if (!Array.isArray(ledger)) throw new Error("원장의 형식이 다르다");
-      incheonAccessibility = await loadIncheonAccessibilityFollow({ files, baseInventory, headInventory, baseSha, ledger });
-    } catch (error) {
-      incheonAccessibility = { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(error)}` };
-    }
-  }
+  const incheonAccessibility = ledgerError !== null
+    ? { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(ledgerError)}` }
+    : await loadIncheonAccessibilityFollow({ files, baseInventory, headInventory, baseSha, ledger });
 
   try {
     // 근거가 되는 입력 파일과 원장은 이 갱신이 바꿀 수 없다. 경로 규칙이 먼저 막지만 이 함수 단독으로도 head가 base와 바이트로 같을 때만 믿는다.
@@ -537,8 +540,7 @@ async function loadFollowContext({ files, baseInventory, headInventory, baseSha 
     const inputText = await files.readTree(SEOUL_INPUT_PATH);
     if (inputText !== await files.readBase(baseSha, SEOUL_INPUT_PATH)) throw new Error(`head의 입력 파일이 base와 다르다(${SEOUL_INPUT_PATH})`);
     const input = JSON.parse(inputText);
-    const ledger = JSON.parse(ledgerText);
-    if (!isObject(input) || !Array.isArray(ledger)) throw new Error("입력 파일 또는 원장의 형식이 다르다");
+    if (!isObject(input)) throw new Error("입력 파일 또는 원장의 형식이 다르다");
     const lineage = new Map(FOLLOW_SOURCE_IDS.map((id) => [id, new Map()]));
     for (const row of ledger) {
       const order = lineage.get(row?.sourceId);
