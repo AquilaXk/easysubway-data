@@ -2,7 +2,8 @@
 // Lineage-preserving compaction & archival tool for tools/datapack/release/source-snapshots.json.
 // Strips heavy inline observation payloads ONLY from superseded historical entries outside the
 // retention window while preserving:
-//  1) Every active ledger head and every snapshotId pinned by candidate-build-spec.json bit-for-bit,
+//  1) Every active ledger head, every V2 successor head's immediate predecessor (head.previousSnapshotId),
+//     every snapshotId pinned by candidate-build-spec.json, and at least the 2 most recent entries per source bit-for-bit,
 //  2) The complete singly-linked lineage chain (validateLineage passes identically),
 //  3) Cryptographic SHA-256 digests (compactedInlinePayloadDigests) for every stripped field,
 //  4) Optional gzipped JSONL archive of full pre-compaction entries for auditability.
@@ -14,6 +15,7 @@ import { gzipSync } from "node:zlib";
 import { isMainModule } from "../lib/is-main-module.mjs";
 import { validateLineage } from "./source-snapshot-policy.mjs";
 
+export const MIN_KEEP_RECENT_PER_SOURCE = 2;
 export const DEFAULT_KEEP_RECENT_PER_SOURCE = 3;
 export const COMPACTABLE_INLINE_FIELDS = Object.freeze([
   "publicStaticNetworkV2Observation",
@@ -24,21 +26,43 @@ export const COMPACTABLE_INLINE_FIELDS = Object.freeze([
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 /**
+ * Collects the immediate predecessor snapshotId for every active source head carrying
+ * `publicStaticNetworkV2Observation`. `verifyCurrentStaticNetworkSuccessorHeads`
+ * requires intact V2 observations on both the head and `head.previousSnapshotId`.
+ */
+export function collectV2SuccessorPredecessorIds(snapshots, headsBySource) {
+  const headIds = new Set(Object.values(headsBySource));
+  const protectedPredecessors = new Set();
+  for (const entry of snapshots) {
+    if (
+      headIds.has(entry.snapshotId)
+      && entry.publicStaticNetworkV2Observation != null
+      && typeof entry.previousSnapshotId === "string"
+      && entry.previousSnapshotId.length > 0
+    ) {
+      protectedPredecessors.add(entry.previousSnapshotId);
+    }
+  }
+  return protectedPredecessors;
+}
+
+/**
  * Compacts superseded historical entries in a source-snapshots ledger.
- * Active heads, pinned snapshot IDs, and the most recent `keepRecentPerSource`
- * entries per source are preserved byte-for-byte.
+ * Active heads, V2 successor head predecessors, pinned snapshot IDs, and the most
+ * recent `keepRecentPerSource` (>= 2) entries per source are preserved byte-for-byte.
  */
 export function compactSourceSnapshotsLedger(snapshots, {
   keepRecentPerSource = DEFAULT_KEEP_RECENT_PER_SOURCE,
   pinnedSnapshotIds = [],
   compactFields = COMPACTABLE_INLINE_FIELDS,
 } = {}) {
-  if (!Number.isSafeInteger(keepRecentPerSource) || keepRecentPerSource < 1) {
-    throw new RangeError("keepRecentPerSource must be an integer >= 1");
+  if (!Number.isSafeInteger(keepRecentPerSource) || keepRecentPerSource < MIN_KEEP_RECENT_PER_SOURCE) {
+    throw new RangeError(`keepRecentPerSource must be an integer >= ${MIN_KEEP_RECENT_PER_SOURCE}`);
   }
   const beforeLineage = validateLineage(snapshots);
   const protectedIds = new Set([
     ...Object.values(beforeLineage.headsBySource),
+    ...collectV2SuccessorPredecessorIds(snapshots, beforeLineage.headsBySource),
     ...pinnedSnapshotIds,
   ]);
   for (const chain of Object.values(beforeLineage.chainsBySource)) {
@@ -119,9 +143,13 @@ export function parseCompactLedgerArgs(argv) {
     index += 1;
     if (key === "keep-recent") {
       if (!/^[1-9]\d*$/u.test(value)) {
-        throw new RangeError("--keep-recent must be a positive integer");
+        throw new RangeError(`--keep-recent must be a positive integer >= ${MIN_KEEP_RECENT_PER_SOURCE}`);
       }
-      options.keepRecent = Number(value);
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed < MIN_KEEP_RECENT_PER_SOURCE) {
+        throw new RangeError(`--keep-recent must be a positive integer >= ${MIN_KEEP_RECENT_PER_SOURCE}`);
+      }
+      options.keepRecent = parsed;
     } else if (["ledger", "candidate", "output", "archive"].includes(key)) {
       options[key] = value;
     } else {

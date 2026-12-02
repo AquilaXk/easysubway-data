@@ -4,7 +4,13 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
-import { compactSourceSnapshotsLedger, parseCompactLedgerArgs } from "./compact-source-snapshots-ledger.mjs";
+import { verifyCurrentStaticNetworkSuccessorHeads } from "./activate-current-source-set.mjs";
+import {
+  MIN_KEEP_RECENT_PER_SOURCE,
+  collectV2SuccessorPredecessorIds,
+  compactSourceSnapshotsLedger,
+  parseCompactLedgerArgs,
+} from "./compact-source-snapshots-ledger.mjs";
 import { buildSnapshotDiff, validateLineage } from "./source-snapshot-policy.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -137,14 +143,95 @@ test("compactSourceSnapshotsLedger는 대용량 인라인 필드가 있는 미�
 });
 
 test("compactSourceSnapshotsLedger와 CLI 인자 파서는 잘못된 보존 개수·비정수 문자열·미지원 플래그를 fail closed로 거부한다", () => {
+  assert.equal(MIN_KEEP_RECENT_PER_SOURCE, 2);
   assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: 0 }), /keepRecentPerSource/);
   assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: -1 }), /keepRecentPerSource/);
+  assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: 1 }), /keepRecentPerSource.*>= 2/);
+  assert.throws(() => compactSourceSnapshotsLedger([], { keepRecentPerSource: 1.5 }), /keepRecentPerSource/);
   assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "3abc"]), /positive integer/);
   assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "0"]), /positive integer/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "1"]), /positive integer.*>= 2/);
+  assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "999999999999999999999"]), /positive integer.*>= 2/);
   assert.throws(() => parseCompactLedgerArgs(["--ledger", "a.json", "--unknown", "x"]), /unknown flag/);
   assert.throws(() => parseCompactLedgerArgs([]), /--ledger is required/);
+  assert.deepEqual(
+    parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "2", "--check"]),
+    { ledger: "a.json", keepRecent: 2, check: true },
+  );
   assert.deepEqual(
     parseCompactLedgerArgs(["--ledger", "a.json", "--keep-recent", "5", "--check"]),
     { ledger: "a.json", keepRecent: 5, check: true },
   );
+});
+
+test("collectV2SuccessorPredecessorIds는 V2 observation을 가진 활성 head의 직전 previousSnapshotId만 명시적으로 수집한다", () => {
+  const snapshots = [
+    { snapshotId: "v2-prev", sourceId: "v2-source", previousSnapshotId: null, publicStaticNetworkV2Observation: { schemaVersion: 2 } },
+    { snapshotId: "v2-mid", sourceId: "v2-source", previousSnapshotId: "v2-prev", publicStaticNetworkV2Observation: { schemaVersion: 2 } },
+    { snapshotId: "v2-head", sourceId: "v2-source", previousSnapshotId: "v2-mid", publicStaticNetworkV2Observation: { schemaVersion: 2 } },
+    { snapshotId: "v2-root-only", sourceId: "v2-root-source", previousSnapshotId: null, publicStaticNetworkV2Observation: { schemaVersion: 2 } },
+    { snapshotId: "plain-prev", sourceId: "plain-source", previousSnapshotId: null },
+    { snapshotId: "plain-head", sourceId: "plain-source", previousSnapshotId: "plain-prev" },
+  ];
+  const headsBySource = {
+    "v2-source": "v2-head",
+    "v2-root-source": "v2-root-only",
+    "plain-source": "plain-head",
+  };
+  assert.deepEqual(
+    [...collectV2SuccessorPredecessorIds(snapshots, headsBySource)],
+    ["v2-mid"],
+  );
+});
+
+test("compactSourceSnapshotsLedger는 최소 보존 개수(2)로 압축해도 V2 successor head와 직전 predecessor를 보존해 verifyCurrentStaticNetworkSuccessorHeads를 통과한다", async () => {
+  const [ledger, candidate, inventory] = await Promise.all([
+    readFile(path.join(ROOT, "tools/datapack/release/source-snapshots.json"), "utf8").then(JSON.parse),
+    readFile(path.join(ROOT, "tools/datapack/release/candidate-build-spec.json"), "utf8").then(JSON.parse),
+    readFile(path.join(ROOT, "tools/datapack/source-inventory.json"), "utf8").then(JSON.parse),
+  ]);
+  const beforeLineage = validateLineage(ledger);
+  const byIdBefore = new Map(ledger.map((row) => [row.snapshotId, row]));
+  const v2Sources = ["seoul-metro-route-map-positions", "molit-urban-rail-full-route"];
+  const storedAtMs = v2Sources.map((sourceId) => Date.parse(byIdBefore.get(beforeLineage.headsBySource[sourceId]).rawReceipt.storedAt));
+  const evaluationNow = new Date(Math.max(...storedAtMs));
+
+  for (const keepRecentPerSource of [2, 3]) {
+    const { compacted } = compactSourceSnapshotsLedger(ledger, {
+      keepRecentPerSource,
+      pinnedSnapshotIds: candidate.sourceSnapshotIds,
+    });
+    const byIdAfter = new Map(compacted.map((row) => [row.snapshotId, row]));
+    for (const sourceId of v2Sources) {
+      const headId = beforeLineage.headsBySource[sourceId];
+      const beforeHead = byIdBefore.get(headId);
+      const afterHead = byIdAfter.get(headId);
+      assert.deepEqual(afterHead, beforeHead, `${sourceId} V2 head는 keepRecent=${keepRecentPerSource} 압축 뒤에도 원형 보존되어야 한다`);
+      assert.ok(typeof beforeHead.previousSnapshotId === "string" && beforeHead.previousSnapshotId.length > 0);
+      const beforePrev = byIdBefore.get(beforeHead.previousSnapshotId);
+      const afterPrev = byIdAfter.get(beforeHead.previousSnapshotId);
+      assert.deepEqual(afterPrev, beforePrev, `${sourceId} V2 head의 직전 predecessor는 keepRecent=${keepRecentPerSource} 압축 뒤에도 원형 보존되어야 한다`);
+      assert.equal(afterPrev.publicStaticNetworkV2Observation?.schemaVersion, 2);
+    }
+
+    const verified = verifyCurrentStaticNetworkSuccessorHeads({
+      sourceSnapshots: compacted,
+      sourceInventory: inventory,
+      now: evaluationNow,
+    });
+    assert.equal(verified.positions.publicStaticNetworkV2Observation.schemaVersion, 2);
+    assert.equal(verified.molit.publicStaticNetworkV2Observation.schemaVersion, 2);
+
+    // 반증: 직전 predecessor의 publicStaticNetworkV2Observation이 벗겨지면 검증이 반드시 실패해야 한다.
+    for (const sourceId of v2Sources) {
+      const broken = structuredClone(compacted);
+      const headId = beforeLineage.headsBySource[sourceId];
+      const prevId = byIdBefore.get(headId).previousSnapshotId;
+      delete broken.find(({ snapshotId }) => snapshotId === prevId).publicStaticNetworkV2Observation;
+      assert.throws(
+        () => verifyCurrentStaticNetworkSuccessorHeads({ sourceSnapshots: broken, sourceInventory: inventory, now: evaluationNow }),
+        /current v2 successor binding is invalid/,
+      );
+    }
+  }
 });

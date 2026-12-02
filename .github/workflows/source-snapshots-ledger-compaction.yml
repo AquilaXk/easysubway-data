@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       keep_recent:
-        description: "Number of most recent snapshots per source preserved byte-for-byte"
+        description: "Number of most recent snapshots per source preserved byte-for-byte (minimum 2)"
         required: false
         type: string
         default: "3"
@@ -28,7 +28,6 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: write
     timeout-minutes: 20
     steps:
@@ -45,7 +44,7 @@ jobs:
           KEEP_RECENT: ${{ inputs.keep_recent || '3' }}
         run: |
           set -euo pipefail
-          [[ "${KEEP_RECENT}" =~ ^[1-9][0-9]*$ ]] || { echo "keep_recent must be a positive integer" >&2; exit 1; }
+          [[ "${KEEP_RECENT}" =~ ^([2-9]|[1-9][0-9]+)$ ]] || { echo "keep_recent must be an integer >= 2" >&2; exit 1; }
           mkdir -p "${RUNNER_TEMP}/ledger-compaction/${GITHUB_RUN_ID}"
           {
             printf 'COMPACTION_MAIN_SHA=%s\n' "$(git rev-parse HEAD)"
@@ -86,13 +85,22 @@ jobs:
             --scope release/product-gates/production-datapack-scope.json \
             --governance-policy tools/datapack/source-governance-policy.json \
             --freshness-policy release/product-gates/datapack-freshness-sla.json
+          node --input-type=module -e '
+            import { readFile } from "node:fs/promises";
+            import { verifyCurrentStaticNetworkSuccessorHeads } from "./tools/datapack/activate-current-source-set.mjs";
+            const [sourceSnapshots, sourceInventory] = await Promise.all([
+              readFile("tools/datapack/release/source-snapshots.json", "utf8").then(JSON.parse),
+              readFile("tools/datapack/source-inventory.json", "utf8").then(JSON.parse),
+            ]);
+            verifyCurrentStaticNetworkSuccessorHeads({ sourceSnapshots, sourceInventory });
+          '
           node tools/ci/source-ledger-gate.mjs \
             --base-sha "${COMPACTION_MAIN_SHA}" \
             --ledger tools/datapack/release/source-snapshots.json \
             --output "${COMPACTION_GATE_OUTPUT}"
           node --test \
             tools/datapack/compact-source-snapshots-ledger.test.mjs \
-            tools/datapack/source-snapshot-policy.test.mjs
+            tools/datapack/source-governance.test.mjs
       - name: Upload compaction archive and stats
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
