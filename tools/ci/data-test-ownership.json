@@ -782,6 +782,7 @@
     {"path":"tools/datapack/lib/itx-promotion-authority.test.mjs","semanticOwner":"data977","classes":["required-pr"],"durationMs":60},
     {"path":"tools/datapack/rebind-itx-promotion.test.mjs","semanticOwner":"data979","classes":["required-pr"],"durationMs":5000},
     {"path":"tools/datapack/build-datapack-compression.test.mjs","semanticOwner":"data998","classes":["required-pr"],"durationMs":500},
+    {"path":"tools/datapack/lib/datapack-build-modules.test.mjs","semanticOwner":"data447","classes":["required-pr"],"durationMs":120},
     {"path":"tools/ci/current-capital-topology-registration-workflow.test.mjs","semanticOwner":"data969","classes":["required-pr"],"durationMs":20},
     {"path":"tools/datapack/register-retained-kric-timetable.test.mjs","semanticOwner":"data504","classes":["required-pr"],"durationMs":1794},
     {"path":"tools/datapack/register-gwangju-route-topology.test.mjs","semanticOwner":"data6","classes":["required-pr"],"durationMs":85},
