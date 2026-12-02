@@ -1033,8 +1033,9 @@ test("registered Incheon accessibility projection binds the current candidate an
     repositoryRoot: candidateRoot, now: registeredNow,
   }), /projection does not match tracked ledger/);
   const ledgerFreshnessDrift = structuredClone(buildSpec);
+  // 60_000ms(임의 오프셋): 미래 시각 불변식을 먼저 통과한 뒤 원장 projection 불일치로 거부되는지 검증한다.
   ledgerFreshnessDrift.sourceSnapshots.find(({ sourceId }) => sourceId === "incheon-transit-accessibility")
-    .freshnessExpiresAt = "2026-12-01T00:00:00.000Z";
+    .freshnessExpiresAt = new Date(Date.parse(registered.projection.freshnessExpiresAt) + 60_000).toISOString();
   await assert.rejects(admittedRegisteredIncheonAccessibilityEvidence(ledgerFreshnessDrift, {
     sourceInventory, topologySnapshot, topologyMode: "registered-topology-successor",
     repositoryRoot: candidateRoot, now: registeredNow,

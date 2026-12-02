@@ -1954,6 +1954,7 @@ async function validateAndApplyNetworkEdgeProvenance(
       sourceInventory.value,
       productionPacks,
       repositoryRoot,
+      { ledgerFreshness: true },
     );
     if (kricEscalatorAdmission != null) {
       admittedAccessibilityEvidence.set(kricEscalatorAdmission.source.id, kricEscalatorAdmission);
@@ -1969,10 +1970,68 @@ async function validateAndApplyNetworkEdgeProvenance(
   return new Date(Math.min(...freshnessMillis)).toISOString();
 }
 
+// KRIC 에스컬레이터(requiredForProductionPack=false)는 buildSpec.sourceSnapshots에 실리지 않으므로,
+// 원장(LOCKED)과 freshness policy(P90D) 결속을 검증한 뒤 원장 만료 시각을 사용한다(prepare-nationwide-candidate-run.mjs:666과 동일).
+async function resolveVerifiedKricEscalatorLedgerFreshness(kricEscalatorSource, evidence, repositoryRoot) {
+  const ledgerPath = path.join(repositoryRoot, "tools/datapack/release/source-snapshots.json");
+  const policyPath = path.join(repositoryRoot, "release/product-gates/datapack-freshness-sla.json");
+  try {
+    const [ledgerStat, policyStat] = await Promise.all([lstat(ledgerPath), lstat(policyPath)]);
+    if (!ledgerStat.isFile() || ledgerStat.isSymbolicLink()
+      || !policyStat.isFile() || policyStat.isSymbolicLink()) {
+      throw new Error("non-regular ledger or policy file");
+    }
+    const [ledgerBytes, policyBytes] = await Promise.all([readFile(ledgerPath), readFile(policyPath)]);
+    const ledger = JSON.parse(ledgerBytes);
+    const freshnessPolicy = JSON.parse(policyBytes);
+    if (!Array.isArray(ledger) || !Array.isArray(freshnessPolicy?.sourceClasses)) {
+      throw new Error("invalid ledger or freshness policy");
+    }
+    const matchingRows = ledger.filter((row) =>
+      row?.sourceId === KRIC_ESCALATOR_SOURCE_ID && row?.snapshotId === evidence.snapshotId);
+    if (matchingRows.length !== 1) throw new Error("ambiguous or missing ledger row");
+    const [row] = matchingRows;
+    if (row.snapshotStatus !== "LOCKED"
+      || row.licenseStatus !== "PASS"
+      || row.redistributionAllowed !== true
+      || row.credentialRedacted !== true
+      || row.retrievedAt !== evidence.capturedAt
+      || row.contentSha256 !== evidence.contentSha256
+      || row.schemaFingerprint !== evidence.schemaFingerprint
+      || row.rawReceipt?.snapshotFileSha256 !== evidence.snapshotFileSha256
+      || row.rawReceipt?.snapshotRawSha256 !== evidence.rawSha256
+      || row.adminReviewRecordHash !== kricEscalatorSource.admissionEvidence?.adminReviewRecordHash) {
+      throw new Error("ledger row binding mismatch");
+    }
+    const matchingClasses = freshnessPolicy.sourceClasses.filter((entry) =>
+      Array.isArray(entry?.sourceIds) && entry.sourceIds.includes(KRIC_ESCALATOR_SOURCE_ID));
+    if (matchingClasses.length !== 1 || typeof matchingClasses[0].basisField !== "string") {
+      throw new Error("ambiguous or missing freshness sourceClass");
+    }
+    const [sourceClass] = matchingClasses;
+    const expectedFreshnessExpiresAt = deriveFreshnessExpiresAt({
+      policy: freshnessPolicy,
+      sourceClassId: sourceClass.id,
+      basisAt: row[sourceClass.basisField],
+      providerValidUntil: row.providerValidUntil,
+      evaluationAt: row.retrievedAt,
+    });
+    if (row.freshnessExpiresAt !== expectedFreshnessExpiresAt
+      || !Number.isFinite(Date.parse(row.freshnessExpiresAt))
+      || Date.parse(row.freshnessExpiresAt) < Date.parse(evidence.freshUntil)) {
+      throw new Error("ledger freshness mismatch");
+    }
+    return row.freshnessExpiresAt;
+  } catch {
+    throw new Error(`production accessibility snapshot mismatch: ${KRIC_ESCALATOR_SOURCE_ID}`);
+  }
+}
+
 export async function admittedKricEscalatorAccessibilityEvidence(
   sourceInventory,
   productionPacks,
   repositoryRoot = root,
+  { ledgerFreshness = false } = {},
 ) {
   const escalatorPacks = (productionPacks ?? []).filter((pack) => [
     ...(pack?.facilities ?? []),
@@ -2044,12 +2103,20 @@ export async function admittedKricEscalatorAccessibilityEvidence(
       for (const row of observed.statusEvidence) evidenceHashes.add(row.evidenceHash);
     }
   }
-  return {
+  const result = {
     source: kricEscalatorSource,
     snapshotId: evidence.snapshotId,
     freshUntil: evidence.freshUntil,
     evidenceHashes,
   };
+  if (ledgerFreshness === true) {
+    result.ledgerFreshnessExpiresAt = await resolveVerifiedKricEscalatorLedgerFreshness(
+      kricEscalatorSource,
+      evidence,
+      repositoryRoot,
+    );
+  }
+  return result;
 }
 
 export function validateCapitalTopologyReverification(
@@ -2391,10 +2458,17 @@ export function productionAccessibilityFreshUntil(
       || !Number.isFinite(Date.parse(admission.freshUntil))) {
       throw new Error(`production accessibility snapshot mismatch: ${row.sourceId}`);
     }
-    if (Date.parse(admission.freshUntil) <= now.getTime()) {
+    const hasLedgerFreshness = admission?.ledgerFreshnessExpiresAt !== undefined;
+    if (hasLedgerFreshness && (typeof admission.ledgerFreshnessExpiresAt !== "string"
+      || !Number.isFinite(Date.parse(admission.ledgerFreshnessExpiresAt))
+      || Date.parse(admission.ledgerFreshnessExpiresAt) < Date.parse(admission.freshUntil))) {
+      throw new Error(`production accessibility snapshot mismatch: ${row.sourceId}`);
+    }
+    const effectiveFreshUntil = hasLedgerFreshness ? admission.ledgerFreshnessExpiresAt : admission.freshUntil;
+    if (Date.parse(effectiveFreshUntil) <= now.getTime()) {
       throw new Error(`production accessibility snapshot is stale: ${row.sourceId}`);
     }
-    return Date.parse(admission.freshUntil);
+    return Date.parse(effectiveFreshUntil);
   });
   if (expires.length === 0) throw new Error("production accessibility evidence is missing");
   return new Date(Math.min(...expires)).toISOString();
