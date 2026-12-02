@@ -83,6 +83,21 @@ test("current release freshness gate는 deterministic-release와 같은 조건�
   );
 });
 
+test("candidate pin currency 검사는 release-candidate 전용 class로 evidence 생성 전에 실행한다", () => {
+  const step = yml.match(
+    /- name: Data Pack Release \/ Validate candidate pin currency[\s\S]*?\n\s+- name:/,
+  )?.[0];
+  assert.ok(step, "candidate pin currency 검증 스텝을 찾지 못함");
+  assert.match(step, /if:\s*\$\{\{ steps\.release-mode\.outputs\.mode == 'release-candidate' \}\}/);
+  assert.match(step, /node tools\/ci\/data-test-discovery\.mjs run --class release-candidate-currency --max-workers 1/);
+  assert.doesNotMatch(step, /continue-on-error:\s*true|node\s+--test|\.test\.mjs/);
+  assert.ok(
+    yml.indexOf("Data Pack Release / Validate candidate pin currency")
+      < yml.indexOf("Data Pack Release / Write release evidence bundle"),
+    "candidate pin currency 검사는 release evidence 생성 전에 실행되어야 한다",
+  );
+});
+
 test("observability metadata는 active pack만 식별하고 첫 pack으로 대체하지 않는다", () => {
   const metadata = yml.match(
     /- name: Data Pack Release \/ Write observability metadata[\s\S]*?\n\s+- name:/,

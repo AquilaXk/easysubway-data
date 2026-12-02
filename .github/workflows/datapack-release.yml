@@ -989,6 +989,10 @@ jobs:
         if: ${{ steps.release-mode.outputs.is-pointer-only != 'true' && steps.release-mode.outputs.mode != 'production-publish' && steps.release-mode.outputs.mode != 'candidate-create' }}
         run: node tools/datapack/apply-itx-topology-to-bundled-pack.mjs --check --require-fresh false
 
+      - name: Data Pack Release / Validate candidate pin currency
+        if: ${{ steps.release-mode.outputs.mode == 'release-candidate' }}
+        run: node tools/ci/data-test-discovery.mjs run --class release-candidate-currency --max-workers 1
+
       - name: Data Pack Release / Configure candidate execution evidence
         if: ${{ steps.release-mode.outputs.mode == 'release-candidate' }}
         run: |

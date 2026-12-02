@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -529,4 +530,93 @@ test("게시 실행기는 current=max-age=60, releases=immutable Cache-Control�
     mock.server.close();
     await rm(workspace, { recursive: true, force: true });
   }
+});
+
+test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 412 응답 시 EPIPE 없이 false를 반환한다", async (t) => {
+  const captured = [];
+  const mockClient = preauthenticatedObjectStorageClient(new URL(OCI_PAR), {
+    includeErrorBody: false,
+    requestImpl: async (input) => {
+      captured.push(input);
+      return { statusCode: 200, headers: {}, body: Buffer.alloc(0) };
+    },
+  });
+  const bigSize = 10 * 1024 * 1024;
+  await mockClient.readObject("candidate-inputs/sha256/big", { maxResponseBytes: bigSize });
+  assert.ok(captured[0].timeoutMs > 20_000, "10MB 읽기 요청은 20초보다 큰 제한 시간을 써야 한다");
+
+  // 1) Expect: 100-continue 지원 서버가 412를 즉시 돌려주면 본문을 한 바이트도 보내지 않고 false를 돌려준다.
+  let receivedBodyBytes = 0;
+  let sawExpectContinue = false;
+  const httpServer = createServer((req, res) => {
+    req.on("data", (chunk) => { receivedBodyBytes += chunk.length; });
+    req.on("end", () => {
+      res.statusCode = 200;
+      res.end();
+    });
+  });
+  httpServer.on("checkContinue", (req, res) => {
+    sawExpectContinue = req.headers.expect === "100-continue";
+    if (req.headers["if-none-match"] === "*") {
+      res.writeHead(412, { connection: "close", "content-length": "0" });
+      res.end();
+      return;
+    }
+    res.writeContinue();
+    httpServer.emit("request", req, res);
+  });
+  await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => httpServer.close());
+
+  const largePayload = Buffer.alloc(256 * 1024, 0x41);
+  const httpClient = preauthenticatedObjectStorageClient(new URL(`http://127.0.0.1:${httpServer.address().port}/`), {
+    includeErrorBody: false,
+  });
+  const created = await httpClient.putObjectIfAbsent("candidate-inputs/sha256/existing", largePayload, {
+    sha256: sha256(largePayload),
+    sizeBytes: largePayload.length,
+  });
+  assert.equal(created, false);
+  assert.equal(sawExpectContinue, true);
+  assert.equal(receivedBodyBytes, 0);
+
+  // 2) 실제 TLS(TLSSocket) 서버가 100-continue 뒤 본문 수신 도중 412를 돌려주고 연결을 닫아도
+  //    미처리 TLSSocket EPIPE 예외로 프로세스가 죽지 않고 false로 정상 종료해야 한다.
+  const certDir = await mkdtemp(path.join(tmpdir(), "publish-tls-epipe-"));
+  t.after(() => rm(certDir, { recursive: true, force: true }));
+  const keyPath = path.join(certDir, "key.pem");
+  const certPath = path.join(certDir, "cert.pem");
+  await execFileAsync("openssl", [
+    "req", "-x509", "-newkey", "rsa:2048", "-keyout", keyPath, "-out", certPath,
+    "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1",
+    "-addext", "subjectAltName=IP:127.0.0.1",
+  ]);
+  const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
+  const httpsServer = createHttpsServer({ key, cert }, (req, res) => {
+    res.writeHead(412, { connection: "close", "content-length": "0" });
+    res.end();
+  });
+  await new Promise((resolve) => httpsServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => httpsServer.close());
+
+  const moduleUrl = new URL("./publish-object-storage.mjs", import.meta.url).href;
+  const probe = `
+    import { preauthenticatedObjectStorageClient } from ${JSON.stringify(moduleUrl)};
+    const body = Buffer.alloc(4 * 1024 * 1024, 0x42);
+    const client = preauthenticatedObjectStorageClient(new URL(process.env.TEST_HTTPS_URL), { includeErrorBody: false });
+    const created = await client.putObjectIfAbsent("candidate-inputs/sha256/race", body, {
+      sha256: "a".repeat(64),
+      sizeBytes: body.length,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    process.stdout.write(JSON.stringify({ created }));
+  `;
+  const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "--eval", probe], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      NODE_EXTRA_CA_CERTS: certPath,
+      TEST_HTTPS_URL: `https://127.0.0.1:${httpsServer.address().port}/`,
+    },
+  });
+  assert.deepEqual(JSON.parse(stdout), { created: false });
 });

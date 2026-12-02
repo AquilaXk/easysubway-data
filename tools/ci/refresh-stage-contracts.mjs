@@ -28,6 +28,7 @@
 import { compareCapitalRouteTopologies, requireCurrentSourceSeparatedCapitalTopology } from "../datapack/collect-capital-route-topology.mjs";
 import { latestEvidenceObservedDates } from "../datapack/import-official-sources.mjs";
 import { materializeAccessibilitySourceInput, seoulEdgeEvidenceHash, seoulStatusEvidenceHash } from "../datapack/materialize-accessibility-source-input.mjs";
+import { projectIncheonAccessibilityFixtureRows } from "../datapack/materialize-incheon-accessibility.mjs";
 import { inventoryScopeViolations } from "../datapack/source-reverification-recipes.mjs";
 import { validateLineage } from "../datapack/source-snapshot-policy.mjs";
 import { evaluateLedgerChange, parseLedgerChangePolicy } from "./source-ledger-gate.mjs";
@@ -441,6 +442,7 @@ const PACK_TIME_KEYS = Object.freeze(["updatedAt", "lastVerifiedAt", "reviewedAt
 
 // #1062: pack이 입력 파일을 따라 옮기는 KRIC·서울 증거 행. 표(pack) -> 입력 파일의 같은 신원 행 목록.
 const FOLLOW_SOURCE_IDS = Object.freeze([KRIC_SOURCE_ID, "seoul-metro-accessibility"]);
+const INCHEON_ACCESSIBILITY_SOURCE_ID = "incheon-transit-accessibility";
 const FOLLOW_INVENTORY_SOURCE_IDS = Object.freeze([...FOLLOW_SOURCE_IDS, "molit-urban-rail-full-route", "kric-subway-timetable"]);
 const FOLLOW_TABLES = Object.freeze({ facilities: "facilityRows", networkEdges: "routeEdges", stationFacilityEvidence: "accessibilityStatusEvidence" });
 const FOLLOW_ROW_KEYS = Object.freeze(["sourceSnapshotId", "verifiedAt", "retrievedAt", "lastVerifiedAt", "evidenceHash"]);
@@ -452,15 +454,88 @@ const FOLLOW_IDENTITY = Object.freeze({
 });
 
 /**
- * pack의 KRIC·서울 증거 행이 따라가는 근거를 읽는다: head 입력 파일, head 원장 계보, head inventory 관측일.
+ * base(main)에 이미 등록된 인천 접근성 snapshot을 근거로 canonical pack의 인천 접근성 행 재투영을 검증할 기대 표를 만든다.
+ * 등록 증거·원장 계보 head·snapshot 바이트 sha256이 모두 base와 일치해야 한다(fail closed).
+ */
+async function loadIncheonAccessibilityFollow({ files, baseInventory, headInventory, baseSha, ledger }) {
+  try {
+    const baseEntry = entryOf(baseInventory, INCHEON_ACCESSIBILITY_SOURCE_ID);
+    const headEntry = entryOf(headInventory, INCHEON_ACCESSIBILITY_SOURCE_ID);
+    if (!isObject(baseEntry) || !sameJson(headEntry, baseEntry)) {
+      throw new Error("head inventory의 incheon-transit-accessibility 항목이 base와 다르다");
+    }
+    const registration = baseEntry.registrationEvidence;
+    if (!isObject(registration) || registration.sourceId !== INCHEON_ACCESSIBILITY_SOURCE_ID
+      || typeof registration.snapshotId !== "string" || typeof registration.capturedAt !== "string"
+      || !HEX64.test(registration.snapshotFileSha256 ?? "") || !HEX64.test(registration.contentSha256 ?? "")
+      || !HEX64.test(registration.snapshotRawSha256 ?? "") || !HEX64.test(registration.claimBindingsSha256 ?? "")) {
+      throw new Error("base inventory의 incheon-transit-accessibility registrationEvidence가 유효하지 않다");
+    }
+    const incheonRows = ledger.filter((row) => row?.sourceId === INCHEON_ACCESSIBILITY_SOURCE_ID);
+    if (incheonRows.length === 0) throw new Error("원장에 incheon-transit-accessibility 행이 없다");
+    const { headsBySource, chainsBySource } = validateLineage(incheonRows);
+    if (headsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID] !== registration.snapshotId) {
+      throw new Error(`incheon-transit-accessibility 등록 증거(${registration.snapshotId})가 원장 head(${String(headsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID])})와 다르다`);
+    }
+    const lineage = new Map(chainsBySource[INCHEON_ACCESSIBILITY_SOURCE_ID].map((snapshotId, index) => [snapshotId, { index }]));
+    const snapshotPath = `${SNAPSHOT_DIR}/${registration.snapshotId}.json`;
+    const [baseText, treeText] = [await files.readBase(baseSha, snapshotPath), await files.readTree(snapshotPath)];
+    if (treeText !== baseText) throw new Error(`head의 snapshot 파일이 base와 다르다(${snapshotPath})`);
+    if (sha256(treeText) !== registration.snapshotFileSha256) {
+      throw new Error(`snapshot 파일의 sha256이 base inventory 등록 증거와 다르다(${snapshotPath})`);
+    }
+    const snapshot = JSON.parse(treeText);
+    if (snapshot?.sourceId !== INCHEON_ACCESSIBILITY_SOURCE_ID || snapshot.snapshotId !== registration.snapshotId
+      || snapshot.capturedAt !== registration.capturedAt || snapshot.contentSha256 !== registration.contentSha256
+      || snapshot.rawSha256 !== registration.snapshotRawSha256 || snapshot.claimBindingsSha256 !== registration.claimBindingsSha256) {
+      throw new Error("snapshot 파일 신원이 base inventory 등록 증거와 다르다");
+    }
+    const { facilities, evidence } = projectIncheonAccessibilityFixtureRows(snapshot);
+    return {
+      snapshotId: snapshot.snapshotId,
+      capturedAt: snapshot.capturedAt,
+      lineage,
+      facilitiesById: new Map(facilities.map((row) => [row.id, row])),
+      evidenceByKey: new Map(evidence.map((row) => [evidenceKey(row), row])),
+    };
+  } catch (error) {
+    return { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(error)}` };
+  }
+}
+
+/**
+ * pack의 KRIC·서울·인천 접근성 증거 행이 따라가는 근거를 읽는다: head 입력 파일, head 원장 계보, head inventory 관측일, base 등록 인천 접근성 snapshot.
  * 읽지 못해도 던지지 않는다. 근거가 필요한 행이 실제로 바뀌었을 때만 그 사유가 위반이 된다(바뀌지 않은 갱신은 이 근거를 보지 않는다).
  */
-async function loadFollowContext({ files, headInventory, baseSha }) {
+async function loadFollowContext({ files, baseInventory, headInventory, baseSha }) {
+  let ledgerText = null;
+  let ledgerError = null;
+  try {
+    const [treeLedger, baseLedger] = [await files.readTree(LEDGER_PATH), await files.readBase(baseSha, LEDGER_PATH)];
+    if (treeLedger !== baseLedger) throw new Error(`head의 원장이 base와 다르다(${LEDGER_PATH})`);
+    ledgerText = treeLedger;
+  } catch (error) {
+    ledgerError = error;
+  }
+
+  let incheonAccessibility;
+  if (ledgerError !== null) {
+    incheonAccessibility = { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(ledgerError)}` };
+  } else {
+    try {
+      const ledger = JSON.parse(ledgerText);
+      if (!Array.isArray(ledger)) throw new Error("원장의 형식이 다르다");
+      incheonAccessibility = await loadIncheonAccessibilityFollow({ files, baseInventory, headInventory, baseSha, ledger });
+    } catch (error) {
+      incheonAccessibility = { error: `incheon-transit-accessibility 근거를 확인할 수 없다: ${message(error)}` };
+    }
+  }
+
   try {
     // 근거가 되는 입력 파일과 원장은 이 갱신이 바꿀 수 없다. 경로 규칙이 먼저 막지만 이 함수 단독으로도 head가 base와 바이트로 같을 때만 믿는다.
-    const [inputText, ledgerText] = [await files.readTree(SEOUL_INPUT_PATH), await files.readTree(LEDGER_PATH)];
+    if (ledgerError !== null) throw ledgerError;
+    const inputText = await files.readTree(SEOUL_INPUT_PATH);
     if (inputText !== await files.readBase(baseSha, SEOUL_INPUT_PATH)) throw new Error(`head의 입력 파일이 base와 다르다(${SEOUL_INPUT_PATH})`);
-    if (ledgerText !== await files.readBase(baseSha, LEDGER_PATH)) throw new Error(`head의 원장이 base와 다르다(${LEDGER_PATH})`);
     const input = JSON.parse(inputText);
     const ledger = JSON.parse(ledgerText);
     if (!isObject(input) || !Array.isArray(ledger)) throw new Error("입력 파일 또는 원장의 형식이 다르다");
@@ -485,9 +560,12 @@ async function loadFollowContext({ files, headInventory, baseSha }) {
       const date = entryOf(headInventory, id)?.observedDataUpdatedAt;
       if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(date)) observed.set(id, date);
     }
-    return { lineage, identities, observed };
+    return { lineage, identities, observed, incheonAccessibility };
   } catch (error) {
-    return { error: `KRIC·서울 증거 표식의 근거(입력 파일 ${SEOUL_INPUT_PATH}, 원장 계보, inventory 관측일)를 읽을 수 없다: ${message(error)}` };
+    return {
+      error: `KRIC·서울 증거 표식의 근거(입력 파일 ${SEOUL_INPUT_PATH}, 원장 계보, inventory 관측일)를 읽을 수 없다: ${message(error)}`,
+      incheonAccessibility,
+    };
   }
 }
 
@@ -553,6 +631,54 @@ function followInventoryViolations({ x, y, follow, pack }) {
   return y.updatedAt === expected ? [] : [`updatedAt(${String(y.updatedAt)})이 inventory 관측일과 pack 증거의 가장 늦은 관측일로 정해지는 값(${expected})과 다르다`];
 }
 
+function incheonAccessibilityFollowRowViolations({ x, y, table, follow }) {
+  const incheon = follow?.incheonAccessibility;
+  if (!isObject(incheon) || incheon.error !== undefined) {
+    return [incheon?.error ?? "incheon-transit-accessibility 행이 바뀌었는데 등록 근거 정보가 주어지지 않았다"];
+  }
+  if (y.sourceId !== INCHEON_ACCESSIBILITY_SOURCE_ID) return [`원천 id가 ${INCHEON_ACCESSIBILITY_SOURCE_ID}에서 바뀌었다`];
+  if (typeof x.sourceSnapshotId !== "string" || typeof y.sourceSnapshotId !== "string") return ["sourceSnapshotId가 문자열이 아니다"];
+  const reasons = [];
+  const [from, to] = [incheon.lineage.get(x.sourceSnapshotId), incheon.lineage.get(y.sourceSnapshotId)];
+  if (from === undefined) reasons.push(`직전 snapshot(${x.sourceSnapshotId})이 원장 계보의 ${INCHEON_ACCESSIBILITY_SOURCE_ID} snapshot이 아니다`);
+  if (to === undefined) reasons.push(`새 snapshot(${y.sourceSnapshotId})이 원장 계보의 ${INCHEON_ACCESSIBILITY_SOURCE_ID} snapshot이 아니다`);
+  if (from !== undefined && to !== undefined && from.index >= to.index) {
+    reasons.push(`직전 snapshot(${x.sourceSnapshotId})이 새 snapshot(${y.sourceSnapshotId})보다 앞서지 않는다`);
+  }
+  if (y.sourceSnapshotId !== incheon.snapshotId) {
+    reasons.push(`새 snapshot(${y.sourceSnapshotId})이 base 등록 head(${incheon.snapshotId})와 다르다`);
+  }
+  const expected = table === "facilities"
+    ? incheon.facilitiesById.get(x.id)
+    : incheon.evidenceByKey.get(evidenceKey(x));
+  if (expected === undefined) {
+    reasons.push(`base 등록 snapshot(${incheon.snapshotId})에 같은 신원의 행이 없다`);
+  } else if (!sameJson(y, expected)) {
+    reasons.push(`행 내용이 base 등록 snapshot(${incheon.snapshotId})에서 생산자 규칙으로 계산한 값과 다르다`);
+  }
+  return reasons;
+}
+
+function incheonAccessibilityFollowInventoryViolations({ x, y, follow }) {
+  const incheon = follow?.incheonAccessibility;
+  if (!isObject(incheon) || incheon.error !== undefined) {
+    return [incheon?.error ?? "incheon-transit-accessibility 원천 목록이 바뀌었는데 등록 근거 정보가 주어지지 않았다"];
+  }
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  const outside = [...keys].filter((key) => key !== "updatedAt" && !sameJson(x[key], y[key]));
+  if (outside.length > 0) return [`원천 목록 항목은 updatedAt만 바뀔 수 있다: ${outside.join(", ")}`];
+  if (typeof x.updatedAt !== "string" || typeof y.updatedAt !== "string") return ["updatedAt이 문자열이 아니다"];
+  const reasons = [];
+  const [beforeMs, afterMs] = [Date.parse(x.updatedAt), Date.parse(y.updatedAt)];
+  if (!Number.isFinite(beforeMs) || !Number.isFinite(afterMs) || beforeMs >= afterMs) {
+    reasons.push(`updatedAt(${y.updatedAt})이 직전 시각(${x.updatedAt})보다 뒤가 아니다`);
+  }
+  if (y.updatedAt !== incheon.capturedAt) {
+    reasons.push(`updatedAt(${y.updatedAt})이 base 등록 snapshot 시각(${incheon.capturedAt})과 다르다`);
+  }
+  return reasons;
+}
+
 /**
  * 갱신이 pack에서 바꾸는 것은 출처 표식 키 4개뿐이다(기록된 갱신 커밋 ab90519c9 등). base와 head를 구조로 비교해
  * 표식 밖의 키·값·키 구성·배열 길이와 순서가 한 글자라도 다르면 위반으로 모은다. 표식 값도 믿지 않는다.
@@ -593,9 +719,19 @@ export function packContentViolations({ base, head, sources, follow = null }) {
         for (const reason of followRowViolations({ x, y, table, follow, head })) problem(pathOf(parts), reason);
         return;
       }
+      if (x.sourceId === INCHEON_ACCESSIBILITY_SOURCE_ID && (table === "facilities" || table === "stationFacilityEvidence")) {
+        if (sameJson(x, y)) return;
+        for (const reason of incheonAccessibilityFollowRowViolations({ x, y, table, follow })) problem(pathOf(parts), reason);
+        return;
+      }
       if (table === "sourceInventory" && typeof x.id === "string" && FOLLOW_INVENTORY_SOURCE_IDS.includes(x.id)) {
         if (sameJson(x, y)) return;
         for (const reason of followInventoryViolations({ x, y, follow, pack: head.packs?.[Number(/^\[(\d+)\]$/u.exec(parts[2] ?? "")?.[1])] })) problem(pathOf(parts), reason);
+        return;
+      }
+      if (table === "sourceInventory" && x.id === INCHEON_ACCESSIBILITY_SOURCE_ID) {
+        if (sameJson(x, y)) return;
+        for (const reason of incheonAccessibilityFollowInventoryViolations({ x, y, follow })) problem(pathOf(parts), reason);
         return;
       }
       const xKeys = Object.keys(x);
@@ -744,7 +880,7 @@ async function verifyTopology({ paths, baseSha, policy, baseInventory, headInven
   }
   // pack 표식 규칙이 쓰는 원천 쌍은 packMarkerOnlyViolations와 같은 함수로 읽는다. 증거가 없는 원천은 위 검사가 이미 위반으로 남겼다.
   const { sources: packSources } = topologyPackSources(baseInventory, headInventory);
-  const follow = await loadFollowContext({ files, headInventory, baseSha });
+  const follow = await loadFollowContext({ files, baseInventory, headInventory, baseSha });
   // canonical pack은 항상, reviewed pack은 바뀐 경로로 주장될 때만 같은 규칙으로 본다(#1062).
   const packChecks = [["canonical pack", CANONICAL_PACK_PATH], ...(paths.includes(REVIEWED_PACK_PATH) ? [["reviewed pack", REVIEWED_PACK_PATH]] : [])];
   for (const [label, packPath] of packChecks) {
@@ -793,7 +929,7 @@ export async function packMarkerOnlyViolations({ baseSha, files, packPath = CANO
     const headInventory = JSON.parse(await files.readTree(INVENTORY_PATH));
     const { sources, missing } = topologyPackSources(baseInventory, headInventory);
     if (missing.length > 0) return missing;
-    const follow = await loadFollowContext({ files, headInventory, baseSha });
+    const follow = await loadFollowContext({ files, baseInventory, headInventory, baseSha });
     const base = JSON.parse(await files.readBase(baseSha, packPath));
     const head = JSON.parse(await files.readTree(packPath));
     return packContentViolations({ base, head, sources, follow });

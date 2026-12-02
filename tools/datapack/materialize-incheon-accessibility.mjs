@@ -235,6 +235,20 @@ export function admittedIncheonAccessibilityEvidence({
   };
 }
 
+export function projectIncheonAccessibilityFixtureRows(snapshot) {
+  const rows = validateSnapshot(snapshot);
+  if (!Array.isArray(snapshot.claimTopology) || snapshot.claimTopology.length !== EXPECTED_STATION_COUNT) {
+    throw new Error("Incheon accessibility claim topology is invalid");
+  }
+  const fixtureRows = expectedFixtureRows(rows, snapshot.claimTopology, {
+    snapshotId: snapshot.snapshotId,
+    evidenceHash: snapshot.rowsSha256,
+    capturedAt: snapshot.capturedAt,
+  });
+  validateClaimBindings(snapshot, rows, fixtureRows, snapshot.claimTopology);
+  return fixtureRows;
+}
+
 export function validateProductionIncheonAccessibilityFixture(packs, admission) {
   if (!Array.isArray(packs) || admission?.source?.id !== SOURCE_ID
     || !Number.isSafeInteger(admission.facilityCount) || admission.facilityCount <= 0

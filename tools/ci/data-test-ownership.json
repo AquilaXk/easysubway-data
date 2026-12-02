@@ -467,6 +467,13 @@
           "cp -a \"${source}\" apps/mobile"
         ]
       }
+    },
+    "release-candidate-currency": {
+      "file": ".github/workflows/datapack-release.yml",
+      "jobId": "data-pack-release",
+      "checkName": "Data Pack Release",
+      "invocation": "node tools/ci/data-test-discovery.mjs run --class release-candidate-currency --max-workers 1",
+      "required": false
     }
   },
   "tests": [
@@ -860,7 +867,7 @@
     {"path":"tools/datapack/register-seoul-transfer-source-snapshot.test.mjs","semanticOwner":"data350","classes":["required-pr"],"durationMs":4},
     {"path":"tools/datapack/register-seoulmetro-station-line-info.test.mjs","semanticOwner":"data862","classes":["required-pr"],"durationMs":120},
     {"path":"tools/datapack/release-candidate-accessibility-input.test.mjs","semanticOwner":"data846","classes":["required-pr"],"durationMs":12000},
-    {"path":"tools/datapack/release-pin-drift.test.mjs","semanticOwner":"data846","classes":["deterministic-release"],"durationMs":100},
+    {"path":"tools/datapack/release-pin-drift.test.mjs","semanticOwner":"data846","classes":["release-candidate-currency"],"durationMs":100},
     {"path":"tools/datapack/replay-current-itx-collection.test.mjs","semanticOwner":"data96","classes":["required-pr"],"durationMs":45},
     {"path":"tools/datapack/revalidate-current-molit-transfer-source.test.mjs","semanticOwner":"data27","classes":["required-pr"],"durationMs":3725},
     {"path":"tools/datapack/revalidate-current-static-network-sources.test.mjs","semanticOwner":"data447","classes":["required-pr"],"durationMs":125},

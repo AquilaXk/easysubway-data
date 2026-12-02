@@ -214,13 +214,22 @@ export async function assertCandidateInputsCurrent({ manifest, readLocal }) {
   if (stale.length > 0) throw new Error(`CANDIDATE_INPUT_STALE: ${stale.join(", ")}`);
 }
 
-/** 고정 입력 바이트를 OCI에 올린다. 이미 있는 객체는 읽어서 바이트가 같은지 확인한다. */
+/** 고정 입력 바이트를 OCI에 올린다. 이미 있는 객체는 불필요한 대용량 PUT 없이 먼저 읽어 바이트·sha256 일치를 확인한다. */
 export async function publishCandidateInputObjects({ manifest, readLocal, client }) {
   await assertCandidateInputsCurrent({ manifest, readLocal });
   let uploaded = 0;
   let verifiedExisting = 0;
   for (const entry of manifest.files) {
     const key = candidateInputObjectKey(entry.sha256);
+    const existing = await client.readObject(key, { maxResponseBytes: entry.byteSize });
+    if (existing?.exists) {
+      const existingBody = toBuffer(existing.body);
+      if (existingBody.length !== entry.byteSize || sha256(existingBody) !== entry.sha256) {
+        throw new Error(`CANDIDATE_INPUT_OBJECT_MISMATCH: ${entry.path}`);
+      }
+      verifiedExisting += 1;
+      continue;
+    }
     const bytes = toBuffer(await readLocal(entry.path));
     const created = await client.putObjectIfAbsent(key, bytes, {
       objectKey: key, sha256: entry.sha256, sizeBytes: entry.byteSize, contentType: "application/octet-stream",

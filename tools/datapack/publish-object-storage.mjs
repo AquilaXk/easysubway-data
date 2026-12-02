@@ -12,6 +12,16 @@ const emptySha256 = sha256(Buffer.alloc(0));
 const CURRENT_LIVE_CHAIN_OCI_PAR = /^https:\/\/objectstorage\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.oraclecloud\.com\/p\/[^\/?#\s]+\/n\/axvym6vk8g7i\/b\/easysubway-datapacks\/o\/?$/u;
 const OCI_PAR_REQUEST_TIMEOUT_MS = 20_000;
 const OCI_PAR_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+const OCI_PAR_EXPECT_CONTINUE_THRESHOLD_BYTES = 64 * 1024;
+const OCI_PAR_EXPECT_CONTINUE_WAIT_MS = 1_000;
+const OCI_PAR_MIN_TRANSFER_BYTES_PER_SECOND = 500_000;
+const LATE_WRITE_SOCKET_ERROR_CODES = new Set(["EPIPE", "ECONNRESET", "ERR_STREAM_DESTROYED"]);
+
+function boundedOciParTimeoutMs(bodyBytes = 0, maxResponseBytes = 0) {
+  const transferBytes = Math.max(bodyBytes, maxResponseBytes);
+  if (transferBytes <= 1_000_000) return OCI_PAR_REQUEST_TIMEOUT_MS;
+  return OCI_PAR_REQUEST_TIMEOUT_MS + Math.ceil((transferBytes / OCI_PAR_MIN_TRANSFER_BYTES_PER_SECOND) * 1_000);
+}
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -331,7 +341,11 @@ export function objectStorageClient(env = process.env) {
 
 export function preauthenticatedObjectStorageClient(baseUrl, { includeErrorBody = true, requestImpl = unsignedRequest } = {}) {
   const failureSuffix = (body) => includeErrorBody ? errorBodySuffix(body) : "";
-  const boundedRequest = (options) => requestImpl({ ...options, timeoutMs: OCI_PAR_REQUEST_TIMEOUT_MS, maxResponseBytes: options.maxResponseBytes ?? OCI_PAR_MAX_RESPONSE_BYTES });
+  const boundedRequest = (options) => requestImpl({
+    ...options,
+    timeoutMs: boundedOciParTimeoutMs(options.body?.length ?? 0, options.maxResponseBytes ?? 0),
+    maxResponseBytes: options.maxResponseBytes ?? OCI_PAR_MAX_RESPONSE_BYTES,
+  });
   return {
     // verifyObject가 실제 GET 본문으로 크기·sha256을 계산한다(같은 원본 재확인이 요구하는 능력, #911 F4).
     verifiesObjectBytes: true,
@@ -469,11 +483,34 @@ async function signedRequest(options) {
 async function unsignedRequest(options) {
   const transport = options.url.protocol === "https:" ? https : http;
   const body = options.body ?? Buffer.alloc(0);
+  const hasBody = options.method !== "HEAD" && body.length > 0;
+  const rawHeaders = { ...(options.headers ?? {}) };
+  const hasExpect = Object.keys(rawHeaders).some((key) => key.toLowerCase() === "expect");
+  const useExpectContinue = hasBody && body.length >= OCI_PAR_EXPECT_CONTINUE_THRESHOLD_BYTES && !hasExpect;
+  const headers = useExpectContinue ? { ...rawHeaders, expect: "100-continue" } : rawHeaders;
   return await new Promise((resolve, reject) => {
     const chunks = [];
     let responseSize = 0;
     let settled = false;
+    let responseReceived = false;
+    let bodyFlushed = false;
+    let continueTimer = null;
+    let attachedSocket = null;
+    let onSocketError = null;
+    const clearContinueTimer = () => {
+      if (continueTimer !== null) {
+        clearTimeout(continueTimer);
+        continueTimer = null;
+      }
+    };
+    const detachSocketError = () => {
+      if (attachedSocket && onSocketError) {
+        attachedSocket.off("error", onSocketError);
+        onSocketError = null;
+      }
+    };
     const fail = (error) => {
+      clearContinueTimer();
       if (settled) return;
       settled = true;
       reject(error);
@@ -482,9 +519,11 @@ async function unsignedRequest(options) {
       options.url,
       {
         method: options.method,
-        headers: options.headers ?? {},
+        headers,
       },
       (response) => {
+        responseReceived = true;
+        clearContinueTimer();
         response.on("data", (chunk) => {
           responseSize += chunk.length;
           if (responseSize > options.maxResponseBytes) {
@@ -498,16 +537,51 @@ async function unsignedRequest(options) {
           if (settled) return;
           settled = true;
           response.body = Buffer.concat(chunks);
+          // 서버가 본문 전송 전·중간에 조기 응답(예: conditional PUT 412)을 돌려주면 쓰기를 멈추고
+          // 반쯤 쓴 소켓이 keep-alive 풀에 돌아가지 않게 닫는다. 후속 TLSSocket EPIPE는 onSocketError가 흡수한다.
+          if (hasBody && (!bodyFlushed || !request.writableFinished)) {
+            request.destroy();
+          } else {
+            detachSocketError();
+          }
           resolve(response);
         });
       },
     );
-    request.setTimeout(options.timeoutMs, () => request.destroy(new Error("OCI PAR request timed out")));
-    request.on("error", fail);
-    if (options.method !== "HEAD" && body.length > 0) {
-      request.write(body);
+    if (hasBody) {
+      request.on("socket", (socket) => {
+        attachedSocket = socket;
+        onSocketError = (error) => {
+          if (LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code) && (settled || responseReceived)) {
+            if (!socket.destroyed) socket.destroy();
+            return;
+          }
+          fail(error);
+        };
+        socket.on("error", onSocketError);
+        socket.once("close", detachSocketError);
+      });
     }
-    request.end();
+    request.setTimeout(options.timeoutMs, () => request.destroy(new Error("OCI PAR request timed out")));
+    request.on("error", (error) => {
+      if (responseReceived && LATE_WRITE_SOCKET_ERROR_CODES.has(error?.code)) return;
+      fail(error);
+    });
+    const flushBody = () => {
+      clearContinueTimer();
+      if (bodyFlushed || settled || responseReceived || request.destroyed) return;
+      bodyFlushed = true;
+      request.write(body);
+      request.end();
+    };
+    if (!hasBody) {
+      request.end();
+    } else if (useExpectContinue) {
+      request.once("continue", flushBody);
+      continueTimer = setTimeout(flushBody, OCI_PAR_EXPECT_CONTINUE_WAIT_MS);
+    } else {
+      flushBody();
+    }
   });
 }
 

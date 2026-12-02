@@ -11,7 +11,7 @@ import { assertCandidateInputsCurrent } from "./lib/candidate-input-bundle.mjs";
 import { committedCandidateInputManifest } from "./test-fixtures/candidate-pinned-inputs.mjs";
 
 // #942: 이 파일은 currency 검사다. 커밋된 전국 후보가 지금 작업 트리의 원천 head를 가리키는지 본다.
-// 원천만 등록한 PR에서는 실패하는 것이 맞으므로 required-pr이 아니라 deterministic-release class로 RC·publish에서 실행한다.
+// 원천만 등록한 PR·exploratory 실행에서는 실패하는 것이 맞으므로 release-candidate-currency class로 release-candidate 검증에서만 실행한다.
 // 후보 내부 pin 일관성은 nationwide-candidate-pin-consistency.test.mjs(required-pr)가 후보가 고정한 입력으로 검사한다.
 
 const root = resolve(new URL("../..", import.meta.url).pathname);

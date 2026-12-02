@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { CANONICAL_PACK_PATH, INPUT_PATH, INVENTORY_PATH, LEDGER_PATH, PACK_STAMP_KEYS, POLICY, RECORDED, REPLAY, REVIEWED_PACK_PATH, buildCapitalSnapshot, packSourcesOf, filenames, recordedTrees, replayMutations, runsOf, sourceInputOf } from "../datapack/test-fixtures/refresh-recorded-runs.mjs";
+import { projectIncheonAccessibilityFixtureRows } from "../datapack/materialize-incheon-accessibility.mjs";
+import { buildSnapshotDiff } from "../datapack/source-snapshot-policy.mjs";
 import { sha256 } from "../lib/hash.mjs";
 
 import { REFRESH_CLAIM_PREFIXES } from "./refresh-open-pr-age.mjs";
@@ -951,4 +953,243 @@ test("pack sourceInventory의 molit-urban-rail-full-route와 kric-subway-timetab
   const wrongDate = structuredClone(head);
   wrongDate.packs[0].sourceInventory[0].updatedAt = "2026-10-13T00:00:00.000Z";
   assert.equal(packContentViolations({ base, head: wrongDate, sources: [], follow }).length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// 인천 접근성 후속 반영: base(main)에 이미 등록된 incheon-transit-accessibility head를
+// capital-topology-refresh가 canonical pack에 재투영할 때 생산자 규칙과 정확히 같아야만 통과한다.
+// ---------------------------------------------------------------------------
+const INCHEON_ACC_ID = "incheon-transit-accessibility";
+const INCHEON_ACC_LINE_IDS = ["line-42b5805f3b5a", "line-98718184f016", "line-15b3b8a93259"];
+
+function buildSyntheticIncheonAccessibilitySnapshot({ snapshotId, capturedAt, counts }) {
+  const rows = [];
+  const claimTopology = [];
+  for (let index = 0; index < 71; index += 1) {
+    const lineId = index < 27 ? INCHEON_ACC_LINE_IDS[0] : index < 60 ? INCHEON_ACC_LINE_IDS[1] : INCHEON_ACC_LINE_IDS[2];
+    const stationCode = String(3100 + index);
+    const stationId = `station-incheon-${stationCode}`;
+    const stationName = `인천역${index}`;
+    const elevator = index === 0 ? counts.elevator : 0;
+    const escalator = index === 0 ? counts.station0Escalator : index === 1 ? counts.station1Escalator : index === 2 ? counts.escalator - counts.station0Escalator - counts.station1Escalator : 0;
+    const wheelchair_lift = index === 0 ? counts.station0Wheelchair : index === 1 ? counts.wheelchair - counts.station0Wheelchair : 0;
+    rows.push({ lineId, stationCode, stationName, elevator, escalator, wheelchair_lift });
+    claimTopology.push({ stationId, lineId, stationCode });
+  }
+  const rowsSha256 = sha256(JSON.stringify(rows));
+  const scope = rows.map(({ lineId, stationCode, stationName }) => ({ lineId, stationCode, stationName }));
+  const claimBindings = [];
+  const facilityTypes = [
+    { type: "ELEVATOR", countOf: (r) => r.elevator },
+    { type: "ESCALATOR", countOf: (r) => r.escalator },
+    { type: "WHEELCHAIR_LIFT", countOf: (r) => r.wheelchair_lift },
+  ];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const member = claimTopology[index];
+    for (const ft of facilityTypes) {
+      const count = ft.countOf(row);
+      const exists = count > 0;
+      const providerRecordHash = sha256(JSON.stringify({
+        stationCode: row.stationCode, lineId: row.lineId, type: ft.type, count,
+        elevator: row.elevator, escalator: row.escalator, wheelchair_lift: row.wheelchair_lift,
+      }));
+      const common = {
+        stationId: member.stationId, stationCode: member.stationCode, facilityType: ft.type, count,
+        providerRecordHash, evidenceKind: exists ? "EXISTS" : "NOT_EXISTS",
+        absenceEvidenceMode: exists ? null : "EXHAUSTIVE_LIST",
+        installationStatus: exists ? "INSTALLED" : "NOT_INSTALLED",
+        strictRouteEligible: false,
+        strictRouteEligibleReason: exists ? "OPERATION_STATUS_UNKNOWN" : "FACILITY_NOT_INSTALLED",
+        sourceLineId: row.lineId, evidenceHash: rowsSha256,
+      };
+      claimBindings.push({ ...common, lineId: "" }, { ...common, lineId: row.lineId });
+    }
+  }
+  const topoHash = "c".repeat(64);
+  return {
+    schemaVersion: 1,
+    artifactKind: "incheon-accessibility-snapshot",
+    sourceId: INCHEON_ACC_ID,
+    snapshotId,
+    capturedAt,
+    freshUntil: "2027-03-01T00:00:00.000Z",
+    official: true,
+    fixture: false,
+    credentialRequired: false,
+    credentialRedacted: true,
+    stationCount: 71,
+    rowCount: 71,
+    elevatorRowCount: counts.elevator,
+    escalatorRowCount: counts.escalator,
+    wheelchairRowCount: counts.wheelchair,
+    rowsSha256,
+    contentSha256: rowsSha256,
+    rawSha256: sha256(`raw-${snapshotId}`),
+    scopeSha256: sha256(JSON.stringify(scope)),
+    schemaFingerprint: "d".repeat(64),
+    lineIds: [...INCHEON_ACC_LINE_IDS],
+    datasetIds: ["15083478", "15010199", "15146049"],
+    fieldsProvided: ["elevator", "escalator", "wheelchair_lift", "status", "verified_at"],
+    topologyLineages: [
+      { sourceId: "incheon-transit-station-info", snapshotId: "incheon-transit-station-info-20261126", contentSha256: topoHash, lineId: INCHEON_ACC_LINE_IDS[0] },
+      { sourceId: "incheon-transit-station-info", snapshotId: "incheon-transit-station-info-20261126", contentSha256: topoHash, lineId: INCHEON_ACC_LINE_IDS[1] },
+    ],
+    membershipLineages: [
+      { sourceId: "incheon-transit-station-info", snapshotId: "incheon-transit-station-info-20261126", contentSha256: topoHash, lineId: INCHEON_ACC_LINE_IDS[2] },
+    ],
+    scope,
+    rows,
+    claimTopology,
+    claimBindings,
+    claimBindingsSha256: sha256(JSON.stringify(claimBindings)),
+  };
+}
+
+function incheonAccessibilityReplayMutations({
+  canonical = () => {},
+  inventory = () => {},
+  baseInventoryMutate = () => {},
+  ledgerMutate = () => {},
+  filesMutate = () => {},
+} = {}) {
+  const oldSnapshot = buildSyntheticIncheonAccessibilitySnapshot({
+    snapshotId: `${INCHEON_ACC_ID}-20260828T043356000Z`,
+    capturedAt: "2026-08-28T04:33:56.000Z",
+    counts: { elevator: 265, escalator: 653, wheelchair: 3, station0Escalator: 7, station1Escalator: 0, station0Wheelchair: 2 },
+  });
+  const newSnapshot = buildSyntheticIncheonAccessibilitySnapshot({
+    snapshotId: `${INCHEON_ACC_ID}-20261201T185908174Z`,
+    capturedAt: "2026-12-01T18:59:08.174Z",
+    counts: { elevator: 265, escalator: 657, wheelchair: 1, station0Escalator: 9, station1Escalator: 2, station0Wheelchair: 0 },
+  });
+  const oldProjected = projectIncheonAccessibilityFixtureRows(oldSnapshot);
+  const newProjected = projectIncheonAccessibilityFixtureRows(newSnapshot);
+  const newSnapshotPath = `tools/datapack/sources/${newSnapshot.snapshotId}.json`;
+  const newSnapshotText = JSON.stringify(newSnapshot);
+
+  const oldLedgerRow = {
+    schemaVersion: 1, sourceId: INCHEON_ACC_ID, snapshotId: oldSnapshot.snapshotId, previousSnapshotId: null,
+    retrievedAt: oldSnapshot.capturedAt, sourceUpdatedAt: null, rowCount: 71, coverageCount: 71,
+    rawSha256: oldSnapshot.rawSha256, contentSha256: oldSnapshot.contentSha256,
+    schemaFingerprint: oldSnapshot.schemaFingerprint, redactedRequestFingerprint: "e".repeat(64),
+    diffSummary: null,
+  };
+  const newLedgerRowBase = {
+    schemaVersion: 1, sourceId: INCHEON_ACC_ID, snapshotId: newSnapshot.snapshotId, previousSnapshotId: oldSnapshot.snapshotId,
+    retrievedAt: newSnapshot.capturedAt, sourceUpdatedAt: null, rowCount: 71, coverageCount: 71,
+    rawSha256: newSnapshot.rawSha256, contentSha256: newSnapshot.contentSha256,
+    schemaFingerprint: newSnapshot.schemaFingerprint, redactedRequestFingerprint: "e".repeat(64),
+  };
+  const newLedgerRow = { ...newLedgerRowBase, diffSummary: buildSnapshotDiff(oldLedgerRow, newLedgerRowBase) };
+  const incheonInventoryEntry = {
+    id: INCHEON_ACC_ID,
+    productionUseAllowed: true,
+    datasetUrl: "https://www.data.go.kr/data/15083478/fileData.do",
+    registrationEvidence: {
+      artifactKind: "source-registration-evidence",
+      sourceId: INCHEON_ACC_ID,
+      snapshotId: newSnapshot.snapshotId,
+      capturedAt: newSnapshot.capturedAt,
+      snapshotFileSha256: sha256(newSnapshotText),
+      snapshotRawSha256: newSnapshot.rawSha256,
+      contentSha256: newSnapshot.contentSha256,
+      claimBindingsSha256: newSnapshot.claimBindingsSha256,
+    },
+  };
+  const setIncheonInventory = (inv) => {
+    inv.sources = inv.sources.filter(({ id }) => id !== INCHEON_ACC_ID);
+    inv.sources.push(structuredClone(incheonInventoryEntry));
+  };
+  const sourceInvEntry = (capturedAt) => ({
+    id: INCHEON_ACC_ID, owner: "인천교통공사", updatedAt: capturedAt, fields: [...oldSnapshot.fieldsProvided],
+  });
+
+  return {
+    mutateBaseInventory: (inv) => { setIncheonInventory(inv); baseInventoryMutate(inv); },
+    mutateInventory: (inv) => { setIncheonInventory(inv); inventory(inv); },
+    mutateBasePack: (pack) => {
+      pack.packs[0].sourceInventory.push(sourceInvEntry(oldSnapshot.capturedAt));
+      pack.packs[0].facilities = [...(pack.packs[0].facilities ?? []), ...oldProjected.facilities];
+      pack.packs[0].stationFacilityEvidence = [...(pack.packs[0].stationFacilityEvidence ?? []), ...oldProjected.evidence];
+    },
+    mutatePack: (pack) => {
+      pack.packs[0].sourceInventory.push(sourceInvEntry(newSnapshot.capturedAt));
+      pack.packs[0].facilities = [...(pack.packs[0].facilities ?? []), ...newProjected.facilities];
+      pack.packs[0].stationFacilityEvidence = [...(pack.packs[0].stationFacilityEvidence ?? []), ...newProjected.evidence];
+      canonical(pack);
+    },
+    mutateFiles: (head, base) => {
+      const ledger = [structuredClone(oldLedgerRow), structuredClone(newLedgerRow)];
+      ledgerMutate(ledger);
+      base.set(LEDGER_PATH, JSON.stringify(ledger));
+      head.set(LEDGER_PATH, JSON.stringify(ledger));
+      base.set(newSnapshotPath, newSnapshotText);
+      head.set(newSnapshotPath, newSnapshotText);
+      filesMutate(head, base, { newSnapshotPath, newSnapshotText, newSnapshot });
+    },
+  };
+}
+
+test("인천 접근성 후속 반영: base에 등록된 새 snapshot의 설치 대수 변화(2->0, 0->2, 7->9) 재투영은 evaluateRefreshStage와 packMarkerOnlyViolations를 통과한다", async () => {
+  const mutations = incheonAccessibilityReplayMutations();
+  const result = await evaluate(topologyRun, mutations);
+  assert.deepEqual(result.violations, []);
+  assert.deepEqual(await markerOnly(topologyRun, mutations), []);
+});
+
+test("인천 접근성 후속 반영 반증: 행 내용·계보·등록 증거·snapshot 파일·원천 목록이 하나라도 어긋나면 PACK_CONTENT(fail closed)", async () => {
+  const tamperedCases = {
+    "시설 installationStatus 위조": { canonical: (pack) => { pack.packs[0].facilities[2].installationStatus = "INSTALLED"; } },
+    "시설 description 위조": { canonical: (pack) => { pack.packs[0].facilities[1].description = "위조된 설명"; } },
+    "시설 providerRecordHash 위조": { canonical: (pack) => { pack.packs[0].facilities[0].providerRecordHash = "9".repeat(64); } },
+    "시설 evidenceHash 위조": { canonical: (pack) => { pack.packs[0].facilities[0].evidenceHash = "9".repeat(64); } },
+    "시설 새 키 추가": { canonical: (pack) => { pack.packs[0].facilities[0].extra = true; } },
+    "증거 evidenceKind 위조": { canonical: (pack) => { pack.packs[0].stationFacilityEvidence[2].evidenceKind = "EXISTS"; } },
+    "증거 strictRouteEligibleReason 위조": { canonical: (pack) => { pack.packs[0].stationFacilityEvidence[2].strictRouteEligibleReason = "OPERATION_STATUS_UNKNOWN"; } },
+    "증거 verifiedAt 위조": { canonical: (pack) => { pack.packs[0].stationFacilityEvidence[0].verifiedAt = "1999-01-01T00:00:00.000Z"; } },
+    "snapshot id 원장 계보 밖": { canonical: (pack) => { pack.packs[0].facilities[0].sourceSnapshotId = `${INCHEON_ACC_ID}-20990101T000000000Z`; } },
+    "원천 목록 updatedAt이 snapshot 시각과 다름": { canonical: (pack) => { pack.packs[0].sourceInventory.find(({ id }) => id === INCHEON_ACC_ID).updatedAt = "2026-12-01T00:00:00.000Z"; } },
+    "원천 목록 updatedAt 외 필드 변경": { canonical: (pack) => { pack.packs[0].sourceInventory.find(({ id }) => id === INCHEON_ACC_ID).owner = "위조"; } },
+    "원천 목록 updatedAt 되돌림": { canonical: (pack) => { pack.packs[0].sourceInventory.find(({ id }) => id === INCHEON_ACC_ID).updatedAt = "2026-01-01T00:00:00.000Z"; } },
+    "head snapshot 파일을 PR에서 위조": {
+      filesMutate: (head, _base, { newSnapshotPath, newSnapshotText }) => {
+        head.set(newSnapshotPath, `${newSnapshotText} `);
+      },
+    },
+    "base snapshot 파일 누락": {
+      filesMutate: (_head, base, { newSnapshotPath }) => {
+        base.delete(newSnapshotPath);
+      },
+    },
+    "registrationEvidence snapshotFileSha256 불일치": {
+      baseInventoryMutate: (inv) => { inv.sources.find(({ id }) => id === INCHEON_ACC_ID).registrationEvidence.snapshotFileSha256 = "0".repeat(64); },
+      inventory: (inv) => { inv.sources.find(({ id }) => id === INCHEON_ACC_ID).registrationEvidence.snapshotFileSha256 = "0".repeat(64); },
+    },
+    "원장 계보 head가 등록 증거와 다름": {
+      ledgerMutate: (ledger) => { ledger.pop(); },
+    },
+  };
+  for (const [label, opts] of Object.entries(tamperedCases)) {
+    const mutations = incheonAccessibilityReplayMutations(opts);
+    const stageResult = await evaluate(topologyRun, mutations);
+    assert.ok(codes(stageResult).includes("PACK_CONTENT"), `evaluateRefreshStage: ${label}: ${details(stageResult)}`);
+    const markerResult = await markerOnly(topologyRun, mutations);
+    assert.notDeepEqual(markerResult, [], `packMarkerOnlyViolations: ${label}`);
+  }
+  // standalone packMarkerOnlyViolations에서도 head가 incheon-transit-accessibility inventory 항목을 건드리면 차단한다.
+  const invTampered = incheonAccessibilityReplayMutations({
+    inventory: (inv) => { inv.sources.find(({ id }) => id === INCHEON_ACC_ID).datasetUrl = "https://evil.test/incheon"; },
+  });
+  assert.notDeepEqual(await markerOnly(topologyRun, invTampered), [], "head inventory 위조 차단");
+  // 이전 snapshot으로 되돌림(from.index >= to.index)도 차단한다.
+  const rollback = incheonAccessibilityReplayMutations({
+    filesMutate: (head, base) => {
+      const basePack = JSON.parse(base.get(CANONICAL_PACK_PATH));
+      const headPack = JSON.parse(head.get(CANONICAL_PACK_PATH));
+      base.set(CANONICAL_PACK_PATH, JSON.stringify(headPack));
+      head.set(CANONICAL_PACK_PATH, JSON.stringify(basePack));
+    },
+  });
+  assert.ok(codes(await evaluate(topologyRun, rollback)).includes("PACK_CONTENT"), "인천 접근성 snapshot 되돌림 차단");
 });

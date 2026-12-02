@@ -166,22 +166,39 @@ test("currency 검사는 고정한 입력이 작업 트리와 하나라도 다�
   }), /CANDIDATE_INPUT_STALE: tools\/datapack\/release\/source-snapshots.json/);
 });
 
-test("발행은 없는 객체만 올리고, 이미 있는 객체는 바이트가 같은지 읽어 확인한다", async () => {
+test("발행은 이미 있는 객체에 PUT을 보내지 않고 바이트 일치만 확인하며, 없는 객체만 조건부 생성한다", async () => {
   const manifest = await recordedManifest();
   const stored = new Map([[candidateInputObjectKey(manifest.files[0].sha256), files.get(manifest.files[0].path)]]);
-  const puts = [];
+  const putCalls = [];
   const client = {
     putObjectIfAbsent: async (key, bytes) => {
+      putCalls.push(key);
       if (stored.has(key)) return false;
-      puts.push(key);
       stored.set(key, Buffer.from(bytes));
       return true;
     },
     readObject: async (key) => (stored.has(key) ? { exists: true, body: stored.get(key) } : { exists: false }),
   };
   const result = await publishCandidateInputObjects({ manifest, readLocal: async (relative) => files.get(relative), client });
-  assert.deepEqual(puts, [candidateInputObjectKey(manifest.files[1].sha256)]);
+  assert.deepEqual(putCalls, [candidateInputObjectKey(manifest.files[1].sha256)]);
   assert.deepEqual(result, { uploaded: 1, verifiedExisting: 1 });
+  // 경합으로 readObject 직후 다른 실행이 먼저 객체를 올렸다면 conditional PUT 412(false) 뒤 재읽기로 검증한다.
+  const raceKey = candidateInputObjectKey(manifest.files[1].sha256);
+  let sawMiss = false;
+  const racingClient = {
+    putObjectIfAbsent: async () => false,
+    readObject: async (key) => {
+      if (key === raceKey && !sawMiss) {
+        sawMiss = true;
+        return { exists: false };
+      }
+      return { exists: true, body: stored.get(key) };
+    },
+  };
+  assert.deepEqual(
+    await publishCandidateInputObjects({ manifest, readLocal: async (relative) => files.get(relative), client: racingClient }),
+    { uploaded: 0, verifiedExisting: 2 },
+  );
   stored.set(candidateInputObjectKey(manifest.files[0].sha256), Buffer.from("tampered"));
   await assert.rejects(publishCandidateInputObjects({ manifest, readLocal: async (relative) => files.get(relative), client }),
     /CANDIDATE_INPUT_OBJECT_MISMATCH/);
