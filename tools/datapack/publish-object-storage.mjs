@@ -544,12 +544,17 @@ async function unsignedRequest(options) {
       onSocketError = null;
       onSocketClose = null;
     };
+    const destroyTransport = () => {
+      if (request && !request.destroyed) request.destroy();
+      // Node HTTP responseOnEnd가 이미 request.socket을 null로 분리했을 수 있으므로 attachedSocket도 직접 닫는다.
+      if (attachedSocket && !attachedSocket.destroyed) attachedSocket.destroy();
+      if (attachedSocket?.closed) detachSocketListeners();
+    };
     const fail = (error) => {
       clearTimers();
       if (settled) return;
       settled = true;
-      if (request && !request.destroyed) request.destroy();
-      if (attachedSocket?.closed) detachSocketListeners();
+      destroyTransport();
       reject(error);
     };
     request = transport.request(
@@ -585,10 +590,10 @@ async function unsignedRequest(options) {
           }
           settled = true;
           response.body = Buffer.concat(chunks);
-          // 본문 미완료 조기 응답이나 오류 응답(>=400)은 반쯤 쓴 소켓이 keep-alive 풀에 돌아가지 않게 닫고,
-          // 후속 TLSSocket EPIPE는 소켓이 닫힐 때까지 onSocketError가 흡수한다.
-          if (hasBody && (!bodyFinished || !request.writableFinished || response.statusCode >= 400)) {
-            request.destroy();
+          // 본문 미완료 조기 응답은 반쯤 쓴 소켓이 keep-alive 풀에 돌아가지 않게 닫고(후속 TLSSocket EPIPE는
+          // 소켓 close까지 onSocketError가 흡수), 본문 전송이 끝난 응답(>=400 포함)은 즉시 리스너를 해제해 누수를 막는다.
+          if (hasBody && (!bodyFinished || !request.writableFinished)) {
+            destroyTransport();
           } else {
             detachSocketListeners();
           }

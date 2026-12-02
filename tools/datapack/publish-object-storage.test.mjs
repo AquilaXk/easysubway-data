@@ -610,6 +610,22 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
       setTimeout(() => res.socket.destroy(), 20);
       return;
     }
+    if (req.url?.startsWith("/ka-412-")) {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(412, { "content-length": "0" });
+        res.end();
+      });
+      return;
+    }
+    if (req.url?.startsWith("/ka-500-")) {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(500, { "content-length": "0" });
+        res.end();
+      });
+      return;
+    }
     req.resume();
     req.on("end", () => {
       res.writeHead(200, { "content-length": "0" });
@@ -635,16 +651,26 @@ test("대용량 OCI PAR 요청은 크기 비례 제한 시간을 쓰고, 조기 
     /aborted|truncated|ECONNRESET/u,
   );
 
-  // 3) keep-alive 소켓에서 15회 연속 PUT을 수행해도 소켓 close 리스너 누수 경고가 발생하지 않는다.
+  // 3) keep-alive 소켓에서 200/412/500 응답으로 15회 연속 PUT을 수행해도 소켓 error/close 리스너 누수 경고가 발생하지 않는다.
   const leakWarnings = [];
   const onWarning = (warning) => { leakWarnings.push(warning.message); };
   process.on("warning", onWarning);
   t.after(() => process.off("warning", onWarning));
   const smallPut = Buffer.alloc(1024, 0x44);
+  const mediumPut = Buffer.alloc(128 * 1024, 0x46);
+  const smallStep = { sha256: sha256(smallPut), sizeBytes: smallPut.length };
+  const mediumStep = { sha256: sha256(mediumPut), sizeBytes: mediumPut.length };
   for (let i = 0; i < 15; i += 1) {
-    assert.equal(
-      await boundClient.putObjectIfAbsent(`ka-${i}`, smallPut, { sha256: sha256(smallPut), sizeBytes: smallPut.length }),
-      true,
+    assert.equal(await boundClient.putObjectIfAbsent(`ka-${i}`, smallPut, smallStep), true);
+    assert.equal(await boundClient.putObjectIfAbsent(`ka-412-small-${i}`, smallPut, smallStep), false);
+    assert.equal(await boundClient.putObjectIfAbsent(`ka-412-medium-${i}`, mediumPut, mediumStep), false);
+    await assert.rejects(
+      () => boundClient.putObjectIfAbsent(`ka-500-small-${i}`, smallPut, smallStep),
+      /conditional PUT failed with HTTP 500/,
+    );
+    await assert.rejects(
+      () => boundClient.putObjectIfAbsent(`ka-500-medium-${i}`, mediumPut, mediumStep),
+      /conditional PUT failed with HTTP 500/,
     );
   }
   assert.deepEqual(leakWarnings, [], "keep-alive 재사용 소켓에 리스너가 누적되면 안 된다");
