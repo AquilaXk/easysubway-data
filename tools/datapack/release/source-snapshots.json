@@ -253879,5 +253879,49 @@
       "rowDelta": 0,
       "coverageDelta": 0
     }
+  },
+  {
+    "schemaVersion": 1,
+    "artifactKind": "official-source-snapshot",
+    "sourceId": "busan-transportation-route-topology",
+    "snapshotId": "busan-transportation-route-topology-061ccd8149b7ce80cb9b16c172e864278d3df7837746988ddaee7680aa07eb08",
+    "previousSnapshotId": "busan-transportation-route-topology-184eb9e6a85fdd71b0bc7a077190cbf52283b2c62daf410616f562225a68ebe6",
+    "capturedAt": "2026-12-04T11:11:42.098Z",
+    "retrievedAt": "2026-12-04T11:11:42.098Z",
+    "sourceUpdatedAt": null,
+    "provider": "부산교통공사",
+    "rowCount": 220,
+    "coverageCount": 114,
+    "rawSha256": "1314c1ca4bad29ca7b25e8887519ae89a503e649b67b15d53e9232940898eebd",
+    "contentSha256": "9ec95ebb6d789457060e243f079ad371465d0e5e1a309504b18b9a78e00a24cc",
+    "rawObjectUri": "oci://axvym6vk8g7i/easysubway-datapacks/source-raw/busan-transportation-route-topology/20261204/061ccd8149b7ce80cb9b16c172e864278d3df7837746988ddaee7680aa07eb08.json",
+    "rawObjectSha256": "061ccd8149b7ce80cb9b16c172e864278d3df7837746988ddaee7680aa07eb08",
+    "rawReceiptSha256": "c2575797447f24a0762a176327690c6231f47df513161c27b7e3d529bcf7faa9",
+    "byteSize": 224231,
+    "freshUntil": "2026-12-11T11:11:42.098Z",
+    "freshnessExpiresAt": "2026-12-11T11:11:42.098Z",
+    "rawRetentionExpiresAt": "2027-03-04T11:11:42.098Z",
+    "governancePolicyVersion": "2026-08-29",
+    "governancePolicySha256": "94cfb01168d45b16d0661d30203f0206cfe9688d70da2b5d790567d49951ced4",
+    "schemaFingerprint": "10659615d440037a9121f371b426ae664c75d67f320198c57e587b5c1c2ec49d",
+    "redactedRequestFingerprint": "6ed655a9cd081229ad5f43cc51e3fefe1911ec24fac4d991eeca4592780bcd2e",
+    "snapshotStatus": "LOCKED",
+    "schemaStatus": "PASS",
+    "licenseStatus": "PASS",
+    "fetchStatus": "SUCCESS",
+    "redistributionAllowed": true,
+    "credentialRedacted": true,
+    "admissionEvidence": {
+      "licenseEvidenceHash": "c95b17313528bec500646e6e22900d998d936d5f3f9824704335cddc60875583"
+    },
+    "diffSummary": {
+      "status": "NO_CHANGE",
+      "rawHashChanged": false,
+      "schemaHashChanged": false,
+      "requestHashChanged": false,
+      "sourceUpdatedAtChanged": false,
+      "rowDelta": 0,
+      "coverageDelta": 0
+    }
   }
 ]
