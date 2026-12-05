@@ -42,39 +42,39 @@
         "snapshotId": "capital-route-topology-20260724"
       },
       "capitalTopologyCandidate": {
-        "path": "tools/datapack/sources/capital-route-topology-20261202.json",
-        "sha256": "674fbc9f91c917710ee83b98103dbf7e7da5d95f11d509a2abaf9c7850a359ae",
-        "snapshotId": "capital-route-topology-20261202"
+        "path": "tools/datapack/sources/capital-route-topology-20261205.json",
+        "sha256": "2928af613e3d16ba770256b6c36abc34b492142eb80fd1edde809ef7ce1f1619",
+        "snapshotId": "capital-route-topology-20261205"
       },
       "capitalTopologyReverification": {
-        "path": "tools/datapack/release/capital-topology-reverification-20261202.json",
-        "sha256": "c6823900d05ed43fba7ab97c8db8aa307ec3e6e7309aff7eb0cce7bb4b217230"
+        "path": "tools/datapack/release/capital-topology-reverification-20261205.json",
+        "sha256": "a4950a1ecd3b5b24840c3e5cecb987d6cac43e37fe3de2336cab63b04070c9d8"
       },
       "capitalTopologyAdmission": {
         "schemaVersion": 1,
         "artifactKind": "capital-network-edge-admission",
         "issue": 2649,
         "status": "ADMITTED",
-        "snapshotId": "capital-route-topology-20261202",
+        "snapshotId": "capital-route-topology-20261205",
         "contentSha256": "a2218c9072fc89ea12ea167da767db7598dc3af7f6d93d340d9f906b48410c2d",
-        "reviewedAt": "2026-12-02T04:10:38.158Z",
-        "reverifiedAt": "2026-12-02T04:10:38.158Z",
-        "freshUntil": "2026-12-09T04:10:38.158Z"
+        "reviewedAt": "2026-12-05T01:23:19.748Z",
+        "reverifiedAt": "2026-12-05T01:23:19.748Z",
+        "freshUntil": "2026-12-12T01:23:19.748Z"
       },
       "itxCoverageContract": {
         "path": "tools/datapack/itx-cheongchun-coverage-contract.json",
-        "sha256": "59f00b0625a54caf1d5cc3328770b2b8f19200f9bfea3b5fc5579879294670ae"
+        "sha256": "4e3c77fa15f6408aa2b8c21b523612d1178315f226efa6f3463a27189c054ac2"
       },
       "incheonTimetables": {
         "line1": {
-          "path": "tools/datapack/sources/incheon-line1-train-timetable-20261202.json",
-          "sha256": "a586682aac1985430cd25a87cc269382c0ce76078bb7468a3a70244ab8d17e94",
-          "snapshotId": "incheon-line1-train-timetable-20261202"
+          "path": "tools/datapack/sources/incheon-line1-train-timetable-20261205.json",
+          "sha256": "a6f9e59226e5599a16e913593cae8ad46938a207080bcd3f0d44a4b81e6e27fe",
+          "snapshotId": "incheon-line1-train-timetable-20261205"
         },
         "line2": {
-          "path": "tools/datapack/sources/incheon-line2-train-timetable-20261202.json",
-          "sha256": "dfe67766a2db8dcebad94b792575b84d72f778a1fde91d7dc3a633999221d168",
-          "snapshotId": "incheon-line2-train-timetable-20261202"
+          "path": "tools/datapack/sources/incheon-line2-train-timetable-20261205.json",
+          "sha256": "d22c6a4581dca9af5f3b3b8e4dd29185df5eb6c617f40cdbc4a80a99925534ba",
+          "snapshotId": "incheon-line2-train-timetable-20261205"
         }
       }
     },
@@ -114,8 +114,8 @@
         }
       ]
     },
-    "itxTopologyEvidencePath": "tools/datapack/itx-cheongchun-topology-evidence-20261128172842197.json",
-    "itxTopologyEvidenceSha256": "dcbf449442d887edf497a2995910d51c1962f102b8b9ddca149c6a117a9efc17",
+    "itxTopologyEvidencePath": "tools/datapack/itx-cheongchun-topology-evidence-20261203192805282.json",
+    "itxTopologyEvidenceSha256": "2ada940f7c6f40c7638be3fd63e10905e07ccc8b72fb2484120f7172fd7c94b2",
     "derivedDistanceDirections": [
       {
         "directionKey": "station-021157f2f07e:line-558d0bd8312d->seoul-4",
@@ -7852,27 +7852,27 @@
     ]
   },
   "releaseIdentity": {
-    "candidateId": "nationwide-candidate-20261202-seq196",
-    "publishedAt": "2026-12-02T21:45:24.000Z",
-    "releaseSequence": 196
+    "candidateId": "nationwide-candidate-20261205-seq197",
+    "publishedAt": "2026-12-05T13:31:12.293Z",
+    "releaseSequence": 197
   },
   "builderIdentity": {
-    "gitSha": "09fc0902fa3fdd49d3da63d28eb7f6d606aa071f",
+    "gitSha": "dcdd4541d7ade2114dfa283dd4428ce25959c581",
     "version": "build-datapack.mjs@26"
   },
   "authority": {
-    "candidateId": "nationwide-candidate-20261202-seq196",
+    "candidateId": "nationwide-candidate-20261205-seq197",
     "scopeId": "nationwide_routing_android_v1",
-    "approvalId": "release-request-nationwide-candidate-20261202-seq196",
+    "approvalId": "release-request-nationwide-candidate-20261205-seq197",
     "requestedBy": "datapack-scheduled-refresh",
     "approvedBy": "datapack-release-gates"
   },
   "routeEdgeInput": {
     "path": "tools/datapack/release/nationwide-route-edge-input.json",
-    "sha256": "56f3235f0cf5cacb77932ae8e18c7840479c2c2033a75f113d741c0e7bc0a7f1"
+    "sha256": "d2407c5b623c4dbca297383e9d79626b4e63799009e0c30a74a12b62dd9b3896"
   },
   "stationLineInput": {
     "path": "tools/datapack/release/nationwide-station-line-input.json",
-    "sha256": "76111d95047118274390ec30733599058bdfca3e080820991329f23e0ab4613a"
+    "sha256": "ada7be4b11c4abfad9f19bda34e0319556f322ec70dae9011c56a61c5cfeb356"
   }
 }
